@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Obfuscator>
+  <!-- 只混淆主程式，Contract 與外掛工具不動；InPath、OutPath、AssemblySearchPath 由 Package 依每一版填入 -->
+  <Var name="InPath" value="" />
+  <Var name="OutPath" value="" />
+  <Var name="KeepPublicApi" value="false" />
+  <Var name="HidePrivateApi" value="true" />
+  <Var name="HideStrings" value="true" />
+  <Var name="RenameProperties" value="true" />
+  <Var name="RenameEvents" value="true" />
+  <Var name="RenameFields" value="true" />
+  <Var name="ReuseNames" value="true" />
+
+  <!-- 自帶 .NET 的發佈資料夾裡有每一個相依組件，混淆器從那裡解析 -->
+  <AssemblySearchPath path="" />
+
+  <Module file="$(InPath)\HelixStudio.dll">
+    <!-- XAML／BAML 綁定與 code-behind：整個 Views 命名空間保留名稱 -->
+    <SkipNamespace name="HelixStudio.Views" />
+    <!-- 一支功能一支方法的類別，方法名保留讓邏輯可讀；型別本身仍改名 -->
+    <SkipType name="HelixStudio.App" />
+
+    <!-- EF 從資料庫產生的模型：屬性名對應欄位，不能改 -->
+    <SkipNamespace name="Models.HelixStudio" />
+
+    <!-- 綁定用的 Item／View／Pane／Answer／Group（例：RailItem、ShellView、ToolPane、Answer、PaletteGroup）：型別可改，屬性欄位保留 -->
+    <SkipType name="*Item" rx="(Item|View|Pane|Answer|Group)$" skipProperties="true" skipFields="true" skipEvents="true" />
+
+    <!-- BAML 照型別名稱建出來的（MainWindow 資源裡的 core:Proxy）：型別名與屬性都不能改 -->
+    <SkipType name="HelixStudio.Core.Proxy" skipProperties="true" skipFields="true" />
+
+    <!-- Store 的查詢會把自己的屬性（例：Db）寫進 LINQ 運算式，EF 要從屬性的中繼資料認它：屬性保留 -->
+    <SkipType name="*Store" rx="Store$" skipProperties="true" />
+
+    <!-- 匿名型別：申請碼 JSON 與 HostPanel 的 DataContext 綁定，屬性名不能改 -->
+    <SkipType name="*AnonymousType*" skipProperties="true" skipFields="true" />
+  </Module>
+</Obfuscator>

@@ -1,0 +1,145 @@
+<UserControl x:Class="HelixStudio.Views.ActivationPanel"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:logic="clr-namespace:HelixStudio.Logic"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             mc:Ignorable="d" d:DataContext="{d:DesignInstance Type=logic:CatalogLogic+ActivationView}"
+             FontFamily="{StaticResource UiFont}" FontSize="{DynamicResource Text}"
+             Foreground="{DynamicResource TextPrimary}" DataContext="{x:Null}">
+
+    <!-- 啟用工具：開工具時沒有能用的工具金鑰，貼一次；遮罩蓋住整個視窗 -->
+    <Grid Background="{DynamicResource Scrim}">
+        <Grid Width="480" HorizontalAlignment="Center" VerticalAlignment="Center">
+            <!-- 陰影畫在內容底下的另一層；掛在內容上會讓整個對話框的文字失去 ClearType -->
+            <Border CornerRadius="{StaticResource RadiusMd}" Background="{DynamicResource Surface}" IsHitTestVisible="False">
+                <Border.Effect>
+                    <DropShadowEffect BlurRadius="64" ShadowDepth="16" Direction="270" Opacity="0.26" />
+                </Border.Effect>
+            </Border>
+            <Border Background="{DynamicResource Surface}" BorderBrush="{DynamicResource Divider}" BorderThickness="1" CornerRadius="{StaticResource RadiusMd}"
+                    KeyboardNavigation.TabNavigation="Cycle">
+                <StackPanel>
+                    <StackPanel Margin="16">
+                        <TextBlock FontSize="{DynamicResource Title}" LineHeight="{DynamicResource TitleLine}" FontWeight="SemiBold" Margin="0,0,0,4" TextWrapping="Wrap">
+                            <Run Text="啟用" /> <Run Text="{Binding name, Mode=OneWay}" />
+                        </TextBlock>
+                        <TextBlock LineHeight="{DynamicResource TextLine}" Foreground="{DynamicResource TextSecondary}" Margin="0,0,0,16" TextWrapping="Wrap">
+                            <Run Text="這支工具剛匯入，第一次開要貼上工具金鑰：把申請碼交給它的維護團隊（" /><Run Text="{Binding vendor, Mode=OneWay}" /><Run Text="），拿回金鑰貼在下面。啟用一次就好。" />
+                        </TextBlock>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="72" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
+                            <TextBlock Grid.Row="0" Text="申請碼" Foreground="{DynamicResource TextMuted}" VerticalAlignment="Center" />
+                            <Border Grid.Row="0" Grid.Column="1" Style="{StaticResource SearchFrame}">
+                                <TextBox x:Name="AskText" Style="{StaticResource SearchBox}" IsReadOnly="True" IsReadOnlyCaretVisible="False" Text="{Binding ask, Mode=OneWay}"
+                                         FontFamily="{StaticResource MonoFont}" AutomationProperties.Name="申請碼" />
+                            </Border>
+                            <!-- 複製申請碼：真的寫進剪貼簿才換成打勾的「已複製」 -->
+                            <Button Grid.Row="0" Grid.Column="2" Height="24" Padding="8,0" Margin="8,0,0,0" FontWeight="Normal" Click="CopyAsk"
+                                    VerticalContentAlignment="Center">
+                                <Button.Style>
+                                    <Style TargetType="Button" BasedOn="{StaticResource FillButton}">
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding copied}" Value="True">
+                                                <Setter Property="Foreground" Value="#107c10" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Button.Style>
+                                <StackPanel Orientation="Horizontal">
+                                    <ContentControl ContentTemplate="{StaticResource LucideIcon12}" VerticalAlignment="Center"
+                                                    Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}">
+                                        <ContentControl.Style>
+                                            <Style TargetType="ContentControl">
+                                                <Setter Property="Content" Value="{StaticResource IconCopy}" />
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding copied}" Value="True">
+                                                        <Setter Property="Content" Value="{StaticResource IconCheck}" />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </ContentControl.Style>
+                                    </ContentControl>
+                                    <TextBlock Margin="4,0,0,0" VerticalAlignment="Center">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock">
+                                                <Setter Property="Text" Value="複製" />
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding copied}" Value="True">
+                                                        <Setter Property="Text" Value="已複製" />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
+                                </StackPanel>
+                            </Button>
+                            <!-- 剪貼簿寫不進去：申請碼已選取，請操作員自己按 Ctrl+C -->
+                            <TextBlock Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" Margin="0,4,0,0" Text="沒辦法自動複製；申請碼已選取，按 Ctrl+C 複製"
+                                       Foreground="{DynamicResource Danger}" LineHeight="{DynamicResource TextLine}" TextWrapping="Wrap">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Visibility" Value="Collapsed" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding stuck}" Value="True">
+                                                <Setter Property="Visibility" Value="Visible" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                            <TextBlock Grid.Row="2" Grid.Column="0" Text="工具金鑰" Foreground="{DynamicResource TextMuted}" VerticalAlignment="Top" Margin="0,8,0,0" />
+                            <!-- 金鑰框：在框裡是主色框線；上一次配不上、游標不在框裡時是紅框 -->
+                            <Border Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="2" Height="64" Margin="0,8,0,0" Padding="8,4">
+                                <Border.Style>
+                                    <Style TargetType="Border" BasedOn="{StaticResource SearchFrame}">
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding answer.kind}" Value="error">
+                                                <Setter Property="BorderBrush" Value="{DynamicResource Danger}" />
+                                            </DataTrigger>
+                                            <Trigger Property="IsKeyboardFocusWithin" Value="True">
+                                                <Setter Property="BorderBrush" Value="{DynamicResource Accent}" />
+                                            </Trigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Border.Style>
+                                <TextBox x:Name="KeyText" Text="{Binding code, Mode=OneWay}" Style="{StaticResource SearchBox}" AcceptsReturn="False" TextWrapping="Wrap"
+                                         VerticalContentAlignment="Top" FontFamily="{StaticResource MonoFont}" TextChanged="TypeKey" AutomationProperties.Name="工具金鑰" />
+                            </Border>
+                            <!-- 框下面那一行一直在：平常是說明，配不上時換成原因 -->
+                            <TextBlock DataContext="{Binding answer}" Grid.Row="3" Grid.Column="1" Grid.ColumnSpan="2" Margin="0,4,0,0" LineHeight="{DynamicResource TextLine}" TextWrapping="Wrap">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Text" Value="金鑰綁這台電腦；換電腦要重發。" />
+                                        <Setter Property="Foreground" Value="{DynamicResource TextMuted}" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding kind}" Value="error">
+                                                <Setter Property="Text" Value="{Binding message}" />
+                                                <Setter Property="Foreground" Value="{DynamicResource Danger}" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                        </Grid>
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="16,0,16,16">
+                        <Button Style="{StaticResource FillButton}" Height="24" Content="回工具目錄" FontWeight="Normal" Click="Cancel" />
+                        <Button Style="{StaticResource FillButton}" Height="24" Content="啟用" Margin="8,0,0,0"
+                                Background="{DynamicResource Accent}" Foreground="{DynamicResource OnAccent}" BorderBrush="Transparent" Click="Activate" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+        </Grid>
+    </Grid>
+</UserControl>

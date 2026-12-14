@@ -252,3 +252,8 @@ secrets.json
 local.settings.json
 
 .claude
+### Vaeron.Software ###
+# 私鑰絕不進版控：拿到的人可以簽任何套件、發任何授權
+keys/
+# 程式產生的：外部檔案（out\vendor，清單與檢查碼在 Setup\vendor.json，第一次建置時由 Setup 下載並驗證）、開發用簽章金鑰（out\dev）、打包途中的暫存（out\build）、交給客戶的成品（out\release）
+out/

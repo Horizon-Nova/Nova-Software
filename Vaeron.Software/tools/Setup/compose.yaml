@@ -1,0 +1,24 @@
+# 開發資料庫：平台開發版（Debug 建置，src\HelixStudio\appsettings.json）與 tools\BuildModels 連的就是這一個，埠 5434、資料庫 helix_studio、程式帳號 helix_app。
+# 埠不用 5433：這台開發電腦也可能裝著正式的 HelixStudio，它的資料庫服務 HelixStudioDB 聽 127.0.0.1:5433；開發用的工具要連到容器，不能連到它。
+# 第一次建置時由 Setup 啟動（docker compose up -d）；容器已經在就只會啟動它，不重建、不清資料。
+# 資料放在 out\run\PostgreSQL（git 不收）；那個資料夾是空的時候照 initdb\helix_studio.sql → database\PostgreSQL\init.sql 建出帳號、庫、schema、表、view 與起始資料。
+# 帳號：helix 是伺服器的 superuser（只拿來建）；helix_owner 是每一個物件的擁有者；helix_app 是程式連的帳號（不是 superuser、不是擁有者）。這裡的密碼只給開發資料庫用，正式安裝每台電腦各自產生。
+# 要照 init.sql 重建（換了埠、改了結構）：docker compose -f tools/Setup/compose.yaml down，刪掉 out\run\PostgreSQL，再建置一次。
+name: helix-studio
+
+services:
+  helix-studio-db:
+    image: postgres:16
+    container_name: helix-studio-db
+    environment:
+      POSTGRES_USER: helix
+      POSTGRES_PASSWORD: helix
+      HELIX_OWNER_PASSWORD: helix_owner
+      HELIX_APP_PASSWORD: helix_app
+    ports:
+      - "5434:5432"
+    volumes:
+      - ../../out/run/PostgreSQL:/var/lib/postgresql/data
+      - ../../database/PostgreSQL:/database:ro
+      - ./initdb:/docker-entrypoint-initdb.d:ro
+    restart: unless-stopped

@@ -1,0 +1,23 @@
+<Project>
+
+  <!--
+    建置之前先把環境準備好：外部檔案（PostgreSQL、VC++）、NuGet 離線套件、開發用簽章金鑰、開發資料庫，由 Setup 做。
+    同一次建置裡同一個專案、同一組屬性、同一個目標只跑一次：平行建置的專案在這裡等它做完，不會各做一次。
+    第二次建置每一樣都在，一下就跳過、不連網。
+    不觸發的情況：Setup 自己（以及它建置時順帶建的專案）、Visual Studio 的設計階段建置、明確寫了 PrepareEnvironment=false（打包時）。
+  -->
+  <PropertyGroup>
+    <HelixSetupProject>$(HelixRoot)tools\Setup\Setup.csproj</HelixSetupProject>
+  </PropertyGroup>
+
+  <Target Name="PrepareEnvironment"
+          BeforeTargets="BeforeBuild"
+          Condition="'$(PrepareEnvironment)' != 'false' and '$(DesignTimeBuild)' != 'true' and '$(MSBuildProjectFullPath)' != '$(HelixSetupProject)'">
+    <!-- 拿掉每個專案各自不同的屬性，所有專案呼叫的都是同一個 Setup，才只跑一次 -->
+    <MSBuild Projects="$(HelixSetupProject)"
+             Targets="Prepare"
+             Properties="Configuration=Release;Platform=AnyCPU"
+             RemoveProperties="TargetFramework;TargetFrameworks;RuntimeIdentifier;SelfContained;PlatformTarget;BuildProjectReferences;OutDir;OutputPath;IntermediateOutputPath;_TargetAssemblyProjectName" />
+  </Target>
+
+</Project>

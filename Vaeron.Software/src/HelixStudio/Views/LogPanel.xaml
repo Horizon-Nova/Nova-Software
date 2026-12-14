@@ -1,0 +1,161 @@
+﻿<UserControl x:Class="HelixStudio.Views.LogPanel"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:hx="clr-namespace:HelixStudio.Contract;assembly=HelixStudio.Contract"
+             xmlns:logic="clr-namespace:HelixStudio.Logic"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             mc:Ignorable="d" d:DataContext="{d:DesignInstance Type=logic:LogLogic+LogView}" IsVisibleChanged="Shown"
+             FontFamily="{StaticResource UiFont}" FontSize="{DynamicResource Text}"
+             Foreground="{DynamicResource TextPrimary}" DataContext="{x:Null}">
+
+    <UserControl.Resources>
+        <!-- 右邊那幾格的灰字標籤 -->
+        <Style x:Key="Label" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource TextMuted}" />
+        </Style>
+
+        <!-- 匯出的檔：表格上顯示的欄照順序寫，再接右邊那一筆的這幾格（表格上已經有的不重複） -->
+        <x:Array x:Key="Detail" Type="{x:Type hx:TableColumn}">
+            <hx:TableColumn Key="who" Header="帳號" Path="account" />
+            <hx:TableColumn Key="fn" Header="方法" Path="function_name" />
+            <hx:TableColumn Key="input" Header="輸入" Path="input_text" />
+            <hx:TableColumn Key="stack" Header="呼叫堆疊" Path="stack_trace" />
+        </x:Array>
+    </UserControl.Resources>
+
+    <Grid>
+        <Grid>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="618*" />
+                <ColumnDefinition Width="382*" />
+            </Grid.ColumnDefinitions>
+
+            <!-- 左邊：一筆一列（共用表格），發生幾次就幾列；先後由資料庫照表頭排好（匯出的檔同一個先後），表格自己不排。
+                 工具列（搜尋、日期、N 筆、工具 › 欄位…／匯出）由共用表格畫，篩選照它交出的字由 vw_event_log 篩 -->
+            <Border Grid.Column="0" BorderBrush="{DynamicResource HairLine}" BorderThickness="0,0,1,0">
+                <hx:Table x:Name="Records" ItemsSource="{Binding rows}" Layout="{Binding layout, Mode=OneWay}" SelectedItem="{Binding selected, Mode=OneWay}" KeyPath="row_key"
+                          SortRows="False" Sort="{Binding sort_key, Mode=OneWay}" Descending="{Binding sort_desc, Mode=OneWay}" Empty="{Binding none_text, Mode=OneWay}"
+                          Toolbar="True" Searchable="True" Query="{Binding query, Mode=OneWay}" QueryHint="搜尋訊息、事件、工具、方法、帳號" QueryLabel="搜尋日誌"
+                          Dated="True" From="{Binding from_text, Mode=OneWay}" To="{Binding to_text, Mode=OneWay}" Archive="{Binding archive, Mode=OneWay}" Counted="True" Total="{Binding shown_count, Mode=OneWay}"
+                          Exportable="True" ExportNote="{Binding exported.message, Mode=OneWay, FallbackValue=''}" ExportFailed="{Binding export_failed, Mode=OneWay}"
+                          Picked="Pick" LayoutChanged="Arrange" Filtered="Filter" Retried="Filter" Exporting="Export">
+                    <hx:Table.Columns>
+                        <hx:TableColumn Key="at" Header="時間" Path="created_text" Width="148" Mono="True" Main="True" TipPath="ago_text" />
+                        <hx:TableColumn Key="type" Header="事件" Path="event_name" Width="80" Ascending="True" InkPath="ink" />
+                        <hx:TableColumn Key="tool" Header="工具" Path="tool_name" Width="112" Ascending="True" />
+                        <hx:TableColumn Key="who" Header="帳號" Path="account" Width="160" Ascending="True" />
+                        <hx:TableColumn Key="fn" Header="方法" Path="function_name" Width="160" Mono="True" Ascending="True" Hide="True" />
+                        <hx:TableColumn Key="message" Header="訊息" Path="message" Width="240" Grow="True" NoSort="True" />
+                    </hx:Table.Columns>
+                </hx:Table>
+            </Border>
+
+            <!-- 右邊：選到的那一筆；一筆都沒有時每一格寫破折號 -->
+            <Grid Grid.Column="1" DataContext="{Binding pick}" Background="{DynamicResource Surface}">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+                <Border Grid.Row="0" Padding="16" BorderBrush="{DynamicResource HairLine}" BorderThickness="0,0,0,1">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0">
+                            <TextBlock Text="{Binding event_name, FallbackValue=—}" FontWeight="SemiBold">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding failed}" Value="True">
+                                                <Setter Property="Foreground" Value="{DynamicResource Danger}" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                            <Grid Margin="0,8,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="56" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="20" />
+                                    <RowDefinition Height="20" />
+                                    <RowDefinition Height="20" />
+                                    <RowDefinition Height="20" />
+                                    <RowDefinition Height="Auto" MinHeight="20" />
+                                </Grid.RowDefinitions>
+                                <TextBlock Grid.Row="0" Text="時間" Style="{StaticResource Label}" />
+                                <TextBlock Grid.Row="0" Grid.Column="1" Text="{Binding at_text, FallbackValue=—}" Style="{StaticResource Mono}" TextTrimming="CharacterEllipsis" />
+                                <TextBlock Grid.Row="1" Text="工具" Style="{StaticResource Label}" />
+                                <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding tool_name, FallbackValue=—}" ToolTip="{Binding tool_name}" TextTrimming="CharacterEllipsis" />
+                                <TextBlock Grid.Row="2" Text="帳號" Style="{StaticResource Label}" />
+                                <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding account, FallbackValue=—}" ToolTip="{Binding account}" TextTrimming="CharacterEllipsis" />
+                                <TextBlock Grid.Row="3" Text="方法" Style="{StaticResource Label}" />
+                                <TextBlock Grid.Row="3" Grid.Column="1" Text="{Binding function_name, FallbackValue=—}" Style="{StaticResource Mono}" ToolTip="{Binding function_name}" TextTrimming="CharacterEllipsis" />
+                                <TextBlock Grid.Row="4" Text="輸入" Style="{StaticResource Label}" />
+                                <TextBox Grid.Row="4" Grid.Column="1" Text="{Binding input_text, Mode=OneWay, FallbackValue=—}" IsReadOnly="True" BorderThickness="0" Background="Transparent" Padding="0"
+                                         TextWrapping="Wrap" FontFamily="{StaticResource UiFont}" AutomationProperties.Name="輸入" />
+                            </Grid>
+                        </StackPanel>
+                        <!-- 複製這一筆的全部資訊：一行一欄「欄名：值」；真的放進剪貼簿才寫已複製，直到選了別一筆 -->
+                        <Button Grid.Column="1" Height="24" FontWeight="Normal" VerticalAlignment="Top" Click="Copy"
+                                ToolTip="複製這一筆的時間、事件、工具、帳號、方法、輸入、訊息與呼叫堆疊">
+                            <Button.Style>
+                                <Style TargetType="Button" BasedOn="{StaticResource FillButton}">
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding}" Value="{x:Null}">
+                                            <Setter Property="IsEnabled" Value="False" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Button.Style>
+                            <StackPanel Orientation="Horizontal">
+                                <ContentControl Content="{StaticResource IconCopy}" ContentTemplate="{StaticResource LucideIcon12}" VerticalAlignment="Center"
+                                                Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+                                <TextBlock Margin="8,0,0,0" VerticalAlignment="Center">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="Text" Value="複製" />
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding copied}" Value="True">
+                                                    <Setter Property="Text" Value="已複製" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+                            </StackPanel>
+                        </Button>
+                    </Grid>
+                </Border>
+                <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="16,12,16,16">
+                    <StackPanel>
+                        <TextBlock Text="訊息" Style="{StaticResource Label}" Margin="0,0,0,4" />
+                        <TextBox Text="{Binding message, Mode=OneWay, FallbackValue=—}" IsReadOnly="True" BorderThickness="0" Background="Transparent" Padding="0"
+                                 TextWrapping="Wrap" FontFamily="{StaticResource UiFont}" AutomationProperties.Name="訊息" />
+                        <TextBlock Text="呼叫堆疊" Style="{StaticResource Label}" Margin="0,16,0,4" />
+                        <Border Padding="8" CornerRadius="{StaticResource RadiusSm}" Background="{DynamicResource ContentBack}" BorderBrush="{DynamicResource HairLine}" BorderThickness="1">
+                            <TextBox Text="{Binding stack_trace, Mode=OneWay, FallbackValue=—}" IsReadOnly="True" BorderThickness="0" Background="Transparent" Padding="0"
+                                     TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}" AutomationProperties.Name="呼叫堆疊">
+                                <TextBox.Style>
+                                    <!-- 堆疊用等寬字；沒有堆疊的「—」用介面字（等寬字的「—」會變成短短的「-」） -->
+                                    <Style TargetType="TextBox" BasedOn="{StaticResource {x:Type TextBox}}">
+                                        <Setter Property="FontFamily" Value="{StaticResource MonoFont}" />
+                                        <Style.Triggers>
+                                            <Trigger Property="Text" Value="—">
+                                                <Setter Property="FontFamily" Value="{StaticResource UiFont}" />
+                                            </Trigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBox.Style>
+                            </TextBox>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+            </Grid>
+        </Grid>
+    </Grid>
+</UserControl>

@@ -1,0 +1,543 @@
+﻿<UserControl x:Class="InSpecTool.Setup"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:sys="clr-namespace:System;assembly=System.Runtime"
+             xmlns:logic="clr-namespace:InSpecTool.Logic"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             mc:Ignorable="d"
+             d:DataContext="{d:DesignInstance Type=logic:InspecLogic+SetupModel}"
+             FontFamily="{DynamicResource UiFont}" FontSize="{DynamicResource Text}" Foreground="{DynamicResource TextPrimary}"
+             IsVisibleChanged="Shown" IsEnabledChanged="Locked">
+
+    <UserControl.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="/InSpecTool;component/Icons.xaml" />
+            </ResourceDictionary.MergedDictionaries>
+
+            <!-- 選擇資料夾：Windows 的選資料夾視窗 -->
+            <sys:String x:Key="FolderTitle">選擇資料夾</sys:String>
+
+            <!-- 平台設定的搜尋篩過之後：shown[代碼] 是 false 的那一項、那一群收起來；還沒篩過全部看得到。
+                 鎖著那一頁每一項、每一群的 Tag 是它的代碼，那一塊寫死的字（標籤、說明、群組標題、欄名）就是搜尋比對的字 -->
+            <BooleanToVisibilityConverter x:Key="Shown" />
+
+            <!-- 群組標題：下方一條細線，跟平台設定的其他群一樣 -->
+            <Style x:Key="Head" TargetType="Border">
+                <Setter Property="BorderBrush" Value="{DynamicResource HairLine}" />
+                <Setter Property="BorderThickness" Value="0,0,0,1" />
+                <Setter Property="Padding" Value="0,16,0,4" />
+                <Setter Property="Margin" Value="0,0,0,4" />
+            </Style>
+            <Style x:Key="HeadText" TargetType="TextBlock">
+                <Setter Property="FontWeight" Value="SemiBold" />
+                <Setter Property="VerticalAlignment" Value="Bottom" />
+            </Style>
+            <!-- 一列的標題：同一列、在值的左邊 -->
+            <Style x:Key="RowLabel" TargetType="TextBlock">
+                <Setter Property="FontWeight" Value="SemiBold" />
+                <Setter Property="VerticalAlignment" Value="Center" />
+                <Setter Property="TextWrapping" Value="Wrap" />
+            </Style>
+            <!-- 一列底下那一行說明 -->
+            <Style x:Key="Hint" TargetType="TextBlock">
+                <Setter Property="Foreground" Value="{DynamicResource TextMuted}" />
+                <Setter Property="Margin" Value="0,4,0,0" />
+                <Setter Property="TextWrapping" Value="Wrap" />
+            </Style>
+            <!-- 鎖定時的值：照常顯示，只是不能改 -->
+            <Style x:Key="Value" TargetType="TextBlock">
+                <Setter Property="MinHeight" Value="24" />
+                <Setter Property="VerticalAlignment" Value="Center" />
+                <Setter Property="Padding" Value="0,3" />
+                <Setter Property="TextWrapping" Value="Wrap" />
+            </Style>
+            <!-- 每一列最右邊：這次打開存過才寫「已儲存 時:分」（vw_inspec 算好的，這一項最後一次改的時刻） -->
+            <Style x:Key="Saved" TargetType="TextBlock">
+                <Setter Property="Foreground" Value="{DynamicResource TextMuted}" />
+                <Setter Property="Margin" Value="12,0,0,0" />
+                <Setter Property="VerticalAlignment" Value="Center" />
+            </Style>
+            <!-- 行內編輯：平常像一般的字，點進去才出現框；字型、大小、內距不變 -->
+            <Style x:Key="InlineBox" TargetType="TextBox">
+                <Setter Property="Height" Value="24" />
+                <Setter Property="Padding" Value="8,0" />
+                <Setter Property="VerticalContentAlignment" Value="Center" />
+                <Setter Property="Foreground" Value="{DynamicResource TextPrimary}" />
+                <Setter Property="CaretBrush" Value="{DynamicResource TextPrimary}" />
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="TextBox">
+                            <Border x:Name="frame" CornerRadius="4" BorderThickness="1" BorderBrush="Transparent" Background="Transparent">
+                                <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}" VerticalAlignment="Center" Focusable="False" />
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsKeyboardFocused" Value="True">
+                                    <Setter TargetName="frame" Property="Background" Value="{DynamicResource Surface}" />
+                                    <Setter TargetName="frame" Property="BorderBrush" Value="{DynamicResource Accent}" />
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+            <!-- 解鎖著（平台的工具金鑰）才看得到能改的那一頁，鎖著是只看的那一頁 -->
+            <Style x:Key="WhenOpen" TargetType="StackPanel">
+                <Setter Property="Visibility" Value="Collapsed" />
+                <Style.Triggers>
+                    <DataTrigger Binding="{Binding IsEnabled, RelativeSource={RelativeSource AncestorType=UserControl}}" Value="True">
+                        <Setter Property="Visibility" Value="Visible" />
+                    </DataTrigger>
+                </Style.Triggers>
+            </Style>
+            <Style x:Key="WhenShut" TargetType="StackPanel">
+                <Style.Triggers>
+                    <DataTrigger Binding="{Binding IsEnabled, RelativeSource={RelativeSource AncestorType=UserControl}}" Value="True">
+                        <Setter Property="Visibility" Value="Collapsed" />
+                    </DataTrigger>
+                </Style.Triggers>
+            </Style>
+        </ResourceDictionary>
+    </UserControl.Resources>
+
+    <Grid Margin="24,0,32,16">
+        <!-- 解鎖著：每一項都能改，改了當場存 -->
+        <StackPanel Style="{StaticResource WhenOpen}">
+            <!-- 路徑 -->
+            <Border Style="{StaticResource Head}" Padding="0,8,0,4" Visibility="{Binding shown[paths], Converter={StaticResource Shown}, FallbackValue=Visible}">
+                <TextBlock Text="路徑" Style="{StaticResource HeadText}" />
+            </Border>
+            <Grid Margin="16,4,0,4" Visibility="{Binding shown[searchFolder], Converter={StaticResource Shown}, FallbackValue=Visible}">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="112" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="搜尋資料夾" Style="{StaticResource RowLabel}" />
+                <Border Grid.Column="1" Style="{StaticResource SearchFrame}">
+                    <TextBox Text="{Binding settings[searchFolder].path, UpdateSourceTrigger=PropertyChanged, NotifyOnSourceUpdated=True}" Tag="searchFolder" Style="{StaticResource SearchBox}" MaxLength="32767" LostFocus="PathChanged" Binding.SourceUpdated="Typing"
+                             AutomationProperties.Name="搜尋資料夾" />
+                </Border>
+                <Button Grid.Column="2" Content="選擇資料夾…" Tag="searchFolder" Style="{StaticResource PlainButton}" Margin="12,0,0,0" Click="Browse" />
+                <TextBlock Grid.Column="3" Text="{Binding settings[searchFolder].saved_text}">
+                    <TextBlock.Style>
+                        <Style TargetType="TextBlock" BasedOn="{StaticResource Saved}">
+                            <Setter Property="Visibility" Value="Collapsed" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding settings[searchFolder].saved}" Value="True">
+                                    <Setter Property="Visibility" Value="Visible" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
+            </Grid>
+            <Grid Margin="16,4,0,4" Visibility="{Binding shown[logFolder], Converter={StaticResource Shown}, FallbackValue=Visible}">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="112" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="系統紀錄資料夾" Style="{StaticResource RowLabel}" />
+                <Border Grid.Column="1" Style="{StaticResource SearchFrame}">
+                    <TextBox Text="{Binding settings[logFolder].path, UpdateSourceTrigger=PropertyChanged, NotifyOnSourceUpdated=True}" Tag="logFolder" Style="{StaticResource SearchBox}" MaxLength="32767" LostFocus="PathChanged" Binding.SourceUpdated="Typing"
+                             AutomationProperties.Name="系統紀錄資料夾" />
+                </Border>
+                <Button Grid.Column="2" Content="選擇資料夾…" Tag="logFolder" Style="{StaticResource PlainButton}" Margin="12,0,0,0" Click="Browse" />
+                <TextBlock Grid.Column="3" Text="{Binding settings[logFolder].saved_text}">
+                    <TextBlock.Style>
+                        <Style TargetType="TextBlock" BasedOn="{StaticResource Saved}">
+                            <Setter Property="Visibility" Value="Collapsed" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding settings[logFolder].saved}" Value="True">
+                                    <Setter Property="Visibility" Value="Visible" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
+            </Grid>
+            <Grid Margin="16,4,0,4" Visibility="{Binding shown[backupFolder], Converter={StaticResource Shown}, FallbackValue=Visible}">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="112" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+                <TextBlock Text="備份輸出路徑" Style="{StaticResource RowLabel}" />
+                <Border Grid.Column="1" Style="{StaticResource SearchFrame}">
+                    <TextBox Text="{Binding settings[backupFolder].path, UpdateSourceTrigger=PropertyChanged, NotifyOnSourceUpdated=True}" Tag="backupFolder" Style="{StaticResource SearchBox}" MaxLength="32767" LostFocus="PathChanged" Binding.SourceUpdated="Typing"
+                             AutomationProperties.Name="備份輸出路徑" />
+                </Border>
+                <Button Grid.Column="2" Content="選擇資料夾…" Tag="backupFolder" Style="{StaticResource PlainButton}" Margin="12,0,0,0" Click="Browse" />
+                <TextBlock Grid.Column="3" Text="{Binding settings[backupFolder].saved_text}">
+                    <TextBlock.Style>
+                        <Style TargetType="TextBlock" BasedOn="{StaticResource Saved}">
+                            <Setter Property="Visibility" Value="Collapsed" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding settings[backupFolder].saved}" Value="True">
+                                    <Setter Property="Visibility" Value="Visible" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
+                <TextBlock Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="3" Text="系統紀錄資料夾寫不進去時改存這裡" Style="{StaticResource Hint}" />
+            </Grid>
+
+            <!-- 條碼與結果 -->
+            <Border Style="{StaticResource Head}" Visibility="{Binding shown[barcode], Converter={StaticResource Shown}, FallbackValue=Visible}">
+                <TextBlock Text="條碼與結果" Style="{StaticResource HeadText}" />
+            </Border>
+            <Grid Margin="16,4,0,4" Visibility="{Binding shown[interval], Converter={StaticResource Shown}, FallbackValue=Visible}">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="112" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+                <TextBlock Text="條碼解析間隔" Style="{StaticResource RowLabel}" />
+                <!-- 單位是毫秒：條碼停止輸入後等多久才解析 -->
+                <ComboBox Grid.Column="1" Style="{StaticResource SettingChoice}" Width="200" Height="24" HorizontalAlignment="Left"
+                          SelectedValuePath="Tag" SelectedValue="{Binding settings[interval].number}" SelectionChanged="IntervalChanged" AutomationProperties.Name="條碼解析間隔">
+                    <ComboBoxItem Content="80 毫秒"><ComboBoxItem.Tag><sys:Decimal>80</sys:Decimal></ComboBoxItem.Tag></ComboBoxItem>
+                    <ComboBoxItem Content="120 毫秒"><ComboBoxItem.Tag><sys:Decimal>120</sys:Decimal></ComboBoxItem.Tag></ComboBoxItem>
+                    <ComboBoxItem Content="160 毫秒"><ComboBoxItem.Tag><sys:Decimal>160</sys:Decimal></ComboBoxItem.Tag></ComboBoxItem>
+                    <ComboBoxItem Content="200 毫秒"><ComboBoxItem.Tag><sys:Decimal>200</sys:Decimal></ComboBoxItem.Tag></ComboBoxItem>
+                    <ComboBoxItem Content="300 毫秒"><ComboBoxItem.Tag><sys:Decimal>300</sys:Decimal></ComboBoxItem.Tag></ComboBoxItem>
+                    <ComboBoxItem Content="500 毫秒"><ComboBoxItem.Tag><sys:Decimal>500</sys:Decimal></ComboBoxItem.Tag></ComboBoxItem>
+                </ComboBox>
+                <TextBlock Grid.Column="2" Text="{Binding settings[interval].saved_text}">
+                    <TextBlock.Style>
+                        <Style TargetType="TextBlock" BasedOn="{StaticResource Saved}">
+                            <Setter Property="Visibility" Value="Collapsed" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding settings[interval].saved}" Value="True">
+                                    <Setter Property="Visibility" Value="Visible" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
+                <TextBlock Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" Text="條碼停止輸入多久後開始解析" Style="{StaticResource Hint}" />
+            </Grid>
+            <Grid Margin="16,4,0,4" Visibility="{Binding shown[showResult], Converter={StaticResource Shown}, FallbackValue=Visible}">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="112" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="跑完顯示結果" Style="{StaticResource RowLabel}" />
+                <CheckBox Grid.Column="1" IsChecked="{Binding settings[showResult].enabled}" Content="顯示" MinHeight="32" Style="{StaticResource SettingCheck}" Tag="showResult"
+                          Click="ShowResultChanged" HorizontalAlignment="Left" AutomationProperties.Name="跑完顯示結果" />
+                <TextBlock Grid.Column="2" Text="{Binding settings[showResult].saved_text}">
+                    <TextBlock.Style>
+                        <Style TargetType="TextBlock" BasedOn="{StaticResource Saved}">
+                            <Setter Property="Visibility" Value="Collapsed" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding settings[showResult].saved}" Value="True">
+                                    <Setter Property="Visibility" Value="Visible" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
+            </Grid>
+
+            <!-- 欄位結構：改了當場存，這次打開存過才在標題旁寫寫下幾個欄位、什麼時候 -->
+            <Border Style="{StaticResource Head}" Visibility="{Binding shown[fields], Converter={StaticResource Shown}, FallbackValue=Visible}">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Text="欄位結構" Style="{StaticResource HeadText}" />
+                    <TextBlock Grid.Column="1" Text="{Binding field_saved}" Foreground="{DynamicResource TextMuted}" VerticalAlignment="Bottom">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding field_shown}" Value="True">
+                                        <Setter Property="Visibility" Value="Visible" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+                </Grid>
+            </Border>
+            <TextBlock Margin="16,8,0,0" Visibility="{Binding shown[fields], Converter={StaticResource Shown}, FallbackValue=Visible}" Text="順序就是條碼分段的順序；InSpec 提示和量測程式裡的提示相同（不分大小寫）才會自動填入" Foreground="{DynamicResource TextMuted}" TextWrapping="Wrap" />
+
+            <StackPanel Margin="16,4,0,0" Visibility="{Binding shown[fields], Converter={StaticResource Shown}, FallbackValue=Visible}">
+                <Grid Height="32" Margin="8,0" TextElement.Foreground="{DynamicResource TextMuted}">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="24" />
+                        <ColumnDefinition Width="132" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="140" />
+                        <ColumnDefinition Width="92" />
+                        <ColumnDefinition Width="32" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="1" Text="欄位" Margin="8,0,0,0" VerticalAlignment="Center" />
+                    <TextBlock Grid.Column="2" Text="InSpec 提示" Margin="16,0,0,0" VerticalAlignment="Center" />
+                    <TextBlock Grid.Column="3" Text="填法" Margin="12,0,0,0" VerticalAlignment="Center" />
+                    <TextBlock Grid.Column="4" Text="量測頁可改" Margin="12,0,0,0" VerticalAlignment="Center" />
+                </Grid>
+                <ItemsControl x:Name="FieldRows" ItemsSource="{Binding rows}" Focusable="False">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <Border BorderBrush="{DynamicResource HairLine}" BorderThickness="0,1,0,0" Height="30" Padding="8,0">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="24" />
+                                        <ColumnDefinition Width="132" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="140" />
+                                        <ColumnDefinition Width="92" />
+                                        <ColumnDefinition Width="32" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="{Binding position}" FontFamily="{DynamicResource MonoFont}" Foreground="{DynamicResource TextFaint}" VerticalAlignment="Center" />
+                                    <TextBox Grid.Column="1" Text="{Binding name, UpdateSourceTrigger=PropertyChanged, NotifyOnSourceUpdated=True}" Binding.SourceUpdated="Typing" Style="{StaticResource InlineBox}" MaxLength="50"
+                                             LostFocus="Saved" AutomationProperties.Name="欄位名稱" />
+                                    <TextBox Grid.Column="2" Text="{Binding prompt, UpdateSourceTrigger=PropertyChanged, NotifyOnSourceUpdated=True}" Binding.SourceUpdated="Typing" Style="{StaticResource InlineBox}" Margin="12,0,0,0"
+                                             MaxLength="255" FontFamily="{DynamicResource MonoFont}" LostFocus="Saved" AutomationProperties.Name="InSpec 提示" />
+                                    <ComboBox Grid.Column="3" Style="{StaticResource SettingChoice}" Width="128" Height="24" Margin="12,0,0,0" HorizontalAlignment="Left"
+                                              SelectedValuePath="Tag" SelectedValue="{Binding mode}" SelectionChanged="ModeChanged" AutomationProperties.Name="填法">
+                                        <ComboBoxItem Content="直接填" Tag="fill" />
+                                        <ComboBoxItem Content="先確認再填" Tag="confirm" />
+                                    </ComboBox>
+                                    <CheckBox Grid.Column="4" IsChecked="{Binding editable}" Style="{StaticResource SettingSwitch}" MinHeight="0" Margin="12,0,0,0"
+                                              HorizontalAlignment="Left" VerticalAlignment="Center" Click="Saved" AutomationProperties.Name="量測頁可改" />
+                                    <Button Grid.Column="5" Style="{StaticResource GlyphButton}" Foreground="{DynamicResource TextPrimary}" Width="24" Height="24" ToolTip="更多動作"
+                                            AutomationProperties.Name="更多動作" Click="More" Content="{StaticResource GlyphMore}" ContentTemplate="{StaticResource LucideIcon14}">
+                                        <Button.ContextMenu>
+                                            <ContextMenu FontFamily="{DynamicResource UiFont}" FontSize="{DynamicResource Text}">
+                                                <!-- 第一列不能再上移、最後一列不能再下移；還沒存過的新的一列不能移 -->
+                                                <MenuItem Header="上移" Tag="up" Click="Move">
+                                                    <MenuItem.Style>
+                                                        <Style TargetType="MenuItem" BasedOn="{StaticResource {x:Type MenuItem}}">
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding up_id}" Value="{x:Null}">
+                                                                    <Setter Property="IsEnabled" Value="False" />
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </MenuItem.Style>
+                                                </MenuItem>
+                                                <MenuItem Header="下移" Tag="down" Click="Move">
+                                                    <MenuItem.Style>
+                                                        <Style TargetType="MenuItem" BasedOn="{StaticResource {x:Type MenuItem}}">
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding down_id}" Value="{x:Null}">
+                                                                    <Setter Property="IsEnabled" Value="False" />
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </MenuItem.Style>
+                                                </MenuItem>
+                                                <Separator />
+                                                <MenuItem Header="移除" Foreground="{DynamicResource Danger}" Click="Remove" />
+                                            </ContextMenu>
+                                        </Button.ContextMenu>
+                                    </Button>
+                                </Grid>
+                            </Border>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+                <Button Style="{StaticResource LinkButton}" Height="32" Padding="32,0,0,0" HorizontalContentAlignment="Left" FontWeight="Normal"
+                        BorderBrush="{DynamicResource HairLine}" BorderThickness="0,1,0,0" Click="Add">
+                    <StackPanel Orientation="Horizontal">
+                        <ContentControl Content="{StaticResource GlyphPlus}" ContentTemplate="{StaticResource LucideIcon14}" Foreground="{DynamicResource Accent}"
+                                        VerticalAlignment="Center" Focusable="False" />
+                        <TextBlock Text="新增欄位" Margin="8,0,0,0" Foreground="{DynamicResource Accent}" VerticalAlignment="Center" />
+                    </StackPanel>
+                </Button>
+            </StackPanel>
+        </StackPanel>
+
+        <!-- 鎖著：現在的值照常顯示，只是不能改 -->
+        <StackPanel x:Name="Shut" Style="{StaticResource WhenShut}">
+            <Border Style="{StaticResource Head}" Tag="paths" Visibility="{Binding shown[paths], Converter={StaticResource Shown}, FallbackValue=Visible}">
+                <TextBlock Text="路徑" Style="{StaticResource HeadText}" />
+            </Border>
+            <Grid Margin="16,4,0,4" Tag="searchFolder" Visibility="{Binding shown[searchFolder], Converter={StaticResource Shown}, FallbackValue=Visible}">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="112" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="搜尋資料夾" Style="{StaticResource RowLabel}" />
+                <TextBlock Grid.Column="1">
+                    <TextBlock.Style>
+                        <!-- 還沒選的路徑寫「—」 -->
+                        <Style TargetType="TextBlock" BasedOn="{StaticResource Value}">
+                            <Setter Property="Text" Value="{Binding settings[searchFolder].path}" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding settings[searchFolder].path}" Value="">
+                                    <Setter Property="Text" Value="—" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
+            </Grid>
+            <Grid Margin="16,4,0,4" Tag="logFolder" Visibility="{Binding shown[logFolder], Converter={StaticResource Shown}, FallbackValue=Visible}">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="112" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="系統紀錄資料夾" Style="{StaticResource RowLabel}" />
+                <TextBlock Grid.Column="1">
+                    <TextBlock.Style>
+                        <!-- 還沒選的路徑寫「—」 -->
+                        <Style TargetType="TextBlock" BasedOn="{StaticResource Value}">
+                            <Setter Property="Text" Value="{Binding settings[logFolder].path}" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding settings[logFolder].path}" Value="">
+                                    <Setter Property="Text" Value="—" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
+            </Grid>
+            <Grid Margin="16,4,0,4" Tag="backupFolder" Visibility="{Binding shown[backupFolder], Converter={StaticResource Shown}, FallbackValue=Visible}">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="112" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+                <TextBlock Text="備份輸出路徑" Style="{StaticResource RowLabel}" />
+                <TextBlock Grid.Column="1">
+                    <TextBlock.Style>
+                        <!-- 還沒選的路徑寫「—」 -->
+                        <Style TargetType="TextBlock" BasedOn="{StaticResource Value}">
+                            <Setter Property="Text" Value="{Binding settings[backupFolder].path}" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding settings[backupFolder].path}" Value="">
+                                    <Setter Property="Text" Value="—" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
+                <TextBlock Grid.Row="1" Grid.Column="1" Text="系統紀錄資料夾寫不進去時改存這裡" Style="{StaticResource Hint}" Margin="0" />
+            </Grid>
+
+            <Border Style="{StaticResource Head}" Tag="barcode" Visibility="{Binding shown[barcode], Converter={StaticResource Shown}, FallbackValue=Visible}">
+                <TextBlock Text="條碼與結果" Style="{StaticResource HeadText}" />
+            </Border>
+            <Grid Margin="16,4,0,4" Tag="interval" Visibility="{Binding shown[interval], Converter={StaticResource Shown}, FallbackValue=Visible}">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="112" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+                <TextBlock Text="條碼解析間隔" Style="{StaticResource RowLabel}" />
+                <TextBlock Grid.Column="1" Text="{Binding settings[interval].number, StringFormat={}{0} 毫秒}" Style="{StaticResource Value}" />
+                <TextBlock Grid.Row="1" Grid.Column="1" Text="條碼停止輸入多久後開始解析" Style="{StaticResource Hint}" Margin="0" />
+            </Grid>
+            <Grid Margin="16,4,0,4" Tag="showResult" Visibility="{Binding shown[showResult], Converter={StaticResource Shown}, FallbackValue=Visible}">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="112" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="跑完顯示結果" Style="{StaticResource RowLabel}" />
+                <TextBlock Grid.Column="1">
+                    <TextBlock.Style>
+                        <Style TargetType="TextBlock" BasedOn="{StaticResource Value}">
+                            <Setter Property="Text" Value="不顯示" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding settings[showResult].enabled}" Value="True">
+                                    <Setter Property="Text" Value="顯示" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
+            </Grid>
+
+            <Border Style="{StaticResource Head}" Tag="fields" Visibility="{Binding shown[fields], Converter={StaticResource Shown}, FallbackValue=Visible}">
+                <TextBlock Text="欄位結構" Style="{StaticResource HeadText}" />
+            </Border>
+            <TextBlock Margin="16,8,0,0" Tag="fields" Visibility="{Binding shown[fields], Converter={StaticResource Shown}, FallbackValue=Visible}" Text="順序就是條碼分段的順序；InSpec 提示和量測程式裡的提示相同（不分大小寫）才會自動填入" Foreground="{DynamicResource TextMuted}" TextWrapping="Wrap" />
+            <StackPanel Margin="16,4,0,0" Tag="fields" Visibility="{Binding shown[fields], Converter={StaticResource Shown}, FallbackValue=Visible}">
+                <!-- 鎖著的欄位結構：序號 24、欄位 132、提示佔滿、填法 128、量測頁可改 80，欄與欄之間空 12（空的那 12 算在後一欄的寬裡，字從它左邊 12 開始） -->
+                <Grid MinHeight="32" Margin="8,0" TextElement.Foreground="{DynamicResource TextMuted}">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="24" />
+                        <ColumnDefinition Width="144" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="140" />
+                        <ColumnDefinition Width="92" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="1" Text="欄位" Margin="12,0,0,0" VerticalAlignment="Center" />
+                    <TextBlock Grid.Column="2" Text="InSpec 提示" Margin="12,0,0,0" VerticalAlignment="Center" />
+                    <TextBlock Grid.Column="3" Text="填法" Margin="12,0,0,0" VerticalAlignment="Center" />
+                    <TextBlock Grid.Column="4" Text="量測頁可改" Margin="12,0,0,0" VerticalAlignment="Center" />
+                </Grid>
+                <ItemsControl ItemsSource="{Binding rows}" Focusable="False">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <Border BorderBrush="{DynamicResource HairLine}" BorderThickness="0,1,0,0" MinHeight="30" Padding="8,4">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="24" />
+                                        <ColumnDefinition Width="144" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="140" />
+                                        <ColumnDefinition Width="92" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="{Binding position}" FontFamily="{DynamicResource MonoFont}" Foreground="{DynamicResource TextFaint}"
+                                               TextAlignment="Right" VerticalAlignment="Center" />
+                                    <TextBlock Grid.Column="1" Text="{Binding name}" Margin="12,0,0,0" TextWrapping="Wrap" VerticalAlignment="Center" />
+                                    <TextBlock Grid.Column="2" Text="{Binding prompt}" Margin="12,0,0,0" FontFamily="{DynamicResource MonoFont}" TextWrapping="Wrap" VerticalAlignment="Center" />
+                                    <TextBlock Grid.Column="3" Margin="12,0,0,0" VerticalAlignment="Center">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock">
+                                                <Setter Property="Text" Value="直接填" />
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding mode}" Value="confirm">
+                                                        <Setter Property="Text" Value="先確認再填" />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
+                                    <TextBlock Grid.Column="4" Margin="12,0,0,0" VerticalAlignment="Center">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock">
+                                                <Setter Property="Text" Value="不可改" />
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding editable}" Value="True">
+                                                        <Setter Property="Text" Value="可改" />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
+                                </Grid>
+                            </Border>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </StackPanel>
+        </StackPanel>
+    </Grid>
+</UserControl>

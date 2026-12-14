@@ -1,0 +1,5 @@
+{
+  "deploy": { "Desktop": "src/HelixStudio" },
+  "plugins": ["src/InSpecTool", "src/VNCSCP", "src/ProcessMonitor"],
+  "keys": ["signing"]
+}

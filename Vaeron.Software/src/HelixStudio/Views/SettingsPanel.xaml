@@ -1,0 +1,511 @@
+﻿<UserControl x:Class="HelixStudio.Views.SettingsPanel"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:logic="clr-namespace:HelixStudio.Logic"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             mc:Ignorable="d" d:DataContext="{d:DesignInstance Type=logic:SettingsLogic+SettingsView}"
+             FontFamily="{StaticResource UiFont}" FontSize="{DynamicResource Text}"
+             Foreground="{DynamicResource TextPrimary}" DataContext="{x:Null}" PreviewKeyDown="Escape">
+
+    <UserControl.Resources>
+        <!-- 只有字、按得下去：左邊的分類與節、回復建議值、開啟資料夾 -->
+        <Style x:Key="Flat" TargetType="Button">
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border CornerRadius="{StaticResource RadiusSm}" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" />
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- 使用紀錄的列高 -->
+        <Style x:Key="LedgerGrid" TargetType="Grid">
+            <Setter Property="Height" Value="32" />
+        </Style>
+    </UserControl.Resources>
+
+    <!-- 遮罩蓋住整個視窗，點外面關掉；對話框 920 × 660 置中，視窗小時四邊留 16 -->
+    <Grid Background="{DynamicResource Scrim}" MouseLeftButtonDown="Dismiss">
+        <Grid MaxWidth="920" MaxHeight="660" Margin="68,60,24,44">
+            <Border CornerRadius="{StaticResource RadiusMd}" Background="{DynamicResource Surface}" IsHitTestVisible="False">
+                <Border.Effect>
+                    <DropShadowEffect BlurRadius="64" ShadowDepth="16" Direction="270" Opacity="0.26" />
+                </Border.Effect>
+            </Border>
+            <Border x:Name="Dialog" CornerRadius="{StaticResource RadiusMd}" Background="{DynamicResource Surface}" BorderBrush="{DynamicResource Divider}" BorderThickness="1" ClipToBounds="True">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+
+                    <!-- 標頭：設定、搜尋、符合幾項、全部回復建議值、關閉 -->
+                    <Border Grid.Row="0" Padding="16,12,12,12" BorderBrush="{DynamicResource HairLine}" BorderThickness="0,0,0,1">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="320" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Text="設定" FontWeight="SemiBold" Margin="0,0,12,0" VerticalAlignment="Center" />
+                            <Border Grid.Column="1" Style="{StaticResource SearchFrame}">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <ContentControl Grid.Column="0" Content="{StaticResource IconSearch}" ContentTemplate="{StaticResource LucideIcon12}" Foreground="{DynamicResource TextFaint}" VerticalAlignment="Center" />
+                                    <TextBox x:Name="Search" Grid.Column="1" Margin="8,0" Style="{StaticResource SearchBox}" MaxLength="100" AutomationProperties.Name="搜尋設定" Text="{Binding query, Mode=OneWay}" TextChanged="Find" />
+                                    <TextBlock Grid.Column="1" Margin="8,0" Text="搜尋設定" Foreground="{DynamicResource TextFaint}" VerticalAlignment="Center" IsHitTestVisible="False">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock">
+                                                <Setter Property="Visibility" Value="Collapsed" />
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding Text, ElementName=Search}" Value="">
+                                                        <Setter Property="Visibility" Value="Visible" />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
+                                    <!-- 清除鈕一直在；沒打字時按不下（和日誌的搜尋框一樣） -->
+                                    <Button Grid.Column="2" Width="20" Height="20" ToolTip="清除搜尋" AutomationProperties.Name="清除搜尋" Click="Clear" ContentTemplate="{StaticResource LucideIcon12}" Content="{StaticResource IconX}">
+                                        <Button.Style>
+                                            <Style TargetType="Button" BasedOn="{StaticResource WindowButton}">
+                                                <Setter Property="Foreground" Value="{DynamicResource TextSecondary}" />
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding Text, ElementName=Search}" Value="">
+                                                        <Setter Property="IsEnabled" Value="False" />
+                                                        <Setter Property="Foreground" Value="{DynamicResource TextFaint}" />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </Button.Style>
+                                    </Button>
+                                </Grid>
+                            </Border>
+                            <TextBlock Grid.Column="2" Margin="12,0,0,0" Foreground="{DynamicResource TextMuted}" VerticalAlignment="Center">
+                                <Run Text="{Binding count, Mode=OneWay}" /> <Run Text="項設定" />
+                            </TextBlock>
+                            <!-- 全部回復建議值：先問一次；做完寫已回復並留著，之後再改任何一項才換回來；看工具的設定時沒有這一顆（它只管平台的設定） -->
+                            <Button x:Name="RevertButton" Grid.Column="4" Height="24" FontWeight="Normal" Margin="0,0,8,0" Click="AskRevert">
+                                <Button.Style>
+                                    <Style TargetType="Button" BasedOn="{StaticResource FillButton}">
+                                        <Setter Property="Content" Value="全部回復建議值" />
+                                        <Setter Property="Visibility" Value="Collapsed" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding screen}" Value="{x:Null}">
+                                                <Setter Property="Visibility" Value="Visible" />
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding reverted}" Value="True">
+                                                <Setter Property="Content" Value="已回復" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Button.Style>
+                            </Button>
+                            <Button Grid.Column="5" Style="{StaticResource WindowButton}" Width="24" Height="24" ToolTip="關閉設定（Esc）" AutomationProperties.Name="關閉設定（Esc）" Click="Close"
+                                    ContentTemplate="{StaticResource LucideIcon12}" Content="{StaticResource IconX}" />
+                        </Grid>
+                    </Border>
+
+                    <Grid Grid.Row="1">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="176" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+
+                        <!-- 左邊：分類（可收起）、節、有設定畫面的工具（後面寫已鎖定或已解鎖） -->
+                        <Border Grid.Column="0" Background="{DynamicResource ContentBack}" BorderBrush="{DynamicResource HairLine}" BorderThickness="0,0,1,0" Padding="8,12">
+                            <ItemsControl ItemsSource="{Binding nav}" Focusable="False">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Grid>
+                                            <!-- 分類 -->
+                                            <Button x:Name="area" Style="{StaticResource Flat}" Height="24" Padding="4,0" Tag="{Binding key}" Click="Twist" Visibility="Collapsed">
+                                                <StackPanel Orientation="Horizontal">
+                                                    <ContentControl x:Name="chevron" Content="{StaticResource IconChevronRight}" ContentTemplate="{StaticResource LucideIcon14}" Foreground="{DynamicResource TextPrimary}" VerticalAlignment="Center" />
+                                                    <TextBlock Text="{Binding label}" Margin="4,0,0,0" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                                </StackPanel>
+                                            </Button>
+                                            <!-- 一節、一支工具 -->
+                                            <Grid x:Name="entry" Margin="0,0,0,4" Visibility="Collapsed">
+                                                <Button x:Name="pick" Style="{StaticResource Flat}" Height="24" Padding="24,0,8,0" Tag="{Binding key}" Click="PickSection">
+                                                    <Grid>
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="*" />
+                                                            <ColumnDefinition Width="Auto" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <TextBlock x:Name="text" Text="{Binding label}" ToolTip="{Binding label}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                                        <TextBlock x:Name="lock" Grid.Column="1" Text="已鎖定" Margin="8,0,0,0" FontWeight="Normal" VerticalAlignment="Center" Visibility="Collapsed" />
+                                                    </Grid>
+                                                </Button>
+                                                <Border x:Name="bar" Width="2" Height="16" HorizontalAlignment="Left" Background="{DynamicResource Accent}" Visibility="Collapsed" />
+                                            </Grid>
+                                        </Grid>
+                                        <DataTemplate.Triggers>
+                                            <DataTrigger Binding="{Binding type}" Value="area">
+                                                <Setter TargetName="area" Property="Visibility" Value="Visible" />
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding expanded}" Value="True">
+                                                <Setter TargetName="chevron" Property="Content" Value="{StaticResource IconChevronDown}" />
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding type}" Value="section">
+                                                <Setter TargetName="entry" Property="Visibility" Value="Visible" />
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding type}" Value="tool">
+                                                <Setter TargetName="entry" Property="Visibility" Value="Visible" />
+                                                <Setter TargetName="lock" Property="Visibility" Value="Visible" />
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding open}" Value="True">
+                                                <Setter TargetName="lock" Property="Text" Value="已解鎖" />
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding chosen}" Value="True">
+                                                <Setter TargetName="pick" Property="Background" Value="{DynamicResource Brand100}" />
+                                                <Setter TargetName="text" Property="Foreground" Value="{DynamicResource Brand700}" />
+                                                <Setter TargetName="text" Property="FontWeight" Value="SemiBold" />
+                                                <Setter TargetName="lock" Property="Foreground" Value="{DynamicResource Brand700}" />
+                                                <Setter TargetName="bar" Property="Visibility" Value="Visible" />
+                                            </DataTrigger>
+                                        </DataTemplate.Triggers>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </Border>
+
+                        <!-- 右邊：每一節與每一項；看工具時換成那支工具自己的設定畫面 -->
+                        <ScrollViewer x:Name="Page" Grid.Column="1" VerticalScrollBarVisibility="Auto" Padding="24,4,32,16">
+                            <ScrollViewer.Style>
+                                <Style TargetType="ScrollViewer">
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding tools.Count}" Value="1">
+                                            <Setter Property="Visibility" Value="Collapsed" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </ScrollViewer.Style>
+                            <StackPanel>
+                                <ItemsControl x:Name="Rows" ItemsSource="{Binding page}" Focusable="False" Margin="0,-8,0,8">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Grid>
+                                                <!-- 節的標題：分類 › 節名，說明寫在下面 -->
+                                                <Border x:Name="section" Padding="0,16,0,4" Margin="0,8,0,0" BorderBrush="{DynamicResource HairLine}" BorderThickness="0,0,0,1" Visibility="Collapsed">
+                                                    <StackPanel>
+                                                        <TextBlock LineHeight="{DynamicResource TextLine}">
+                                                            <Run Text="{Binding area_label, Mode=OneWay}" Foreground="{DynamicResource TextFaint}" /><Run Text=" › " Foreground="{DynamicResource TextFaint}" /><Run Text="{Binding label, Mode=OneWay}" FontWeight="SemiBold" />
+                                                        </TextBlock>
+                                                        <TextBlock LineHeight="{DynamicResource TextLine}" x:Name="sectionNote" Text="{Binding note}" Margin="0,2,0,0" Foreground="{DynamicResource TextMuted}" TextWrapping="Wrap" />
+                                                    </StackPanel>
+                                                </Border>
+
+                                                <!-- 一項設定：名稱與下面一行說明、控制項、已儲存、回復建議值 -->
+                                                <Border x:Name="setting" MinHeight="48" Padding="0,10" BorderBrush="{DynamicResource HairLine}" BorderThickness="0,0,0,1" Visibility="Collapsed">
+                                                    <Grid>
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="280" />
+                                                            <ColumnDefinition Width="*" />
+                                                            <ColumnDefinition Width="Auto" />
+                                                            <ColumnDefinition Width="72" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                                                            <TextBlock LineHeight="{DynamicResource TextLine}" Text="{Binding label}" TextWrapping="Wrap" />
+                                                            <TextBlock LineHeight="{DynamicResource TextLine}" x:Name="desc" Text="{Binding desc_text}" Margin="0,2,0,0" Foreground="{DynamicResource TextMuted}" TextWrapping="Wrap" />
+                                                            <TextBlock LineHeight="{DynamicResource TextLine}" x:Name="fault" Text="{Binding fault_text}" Margin="0,2,0,0" Foreground="{DynamicResource Danger}" TextWrapping="Wrap" />
+                                                        </StackPanel>
+                                                        <Grid Grid.Column="1" Margin="16,0,0,0" VerticalAlignment="Center">
+                                                            <!-- 開關：旁邊只寫現在是開啟還是關閉 -->
+                                                            <CheckBox x:Name="toggle" Style="{StaticResource SettingSwitch}" MinHeight="24" HorizontalAlignment="Left" Visibility="Collapsed"
+                                                                      IsChecked="{Binding enabled, Mode=OneWay}" Tag="{Binding setting_key}" Click="Flip" AutomationProperties.Name="{Binding label}">
+                                                                <TextBlock Text="{Binding value_text}" Foreground="{DynamicResource TextSecondary}" />
+                                                            </CheckBox>
+                                                            <ComboBox x:Name="choice" Style="{StaticResource SettingChoice}" Height="24" MinWidth="200" HorizontalAlignment="Left" Visibility="Collapsed"
+                                                                      ItemsSource="{Binding options}" DisplayMemberPath="value_text" SelectedValuePath="number"
+                                                                      SelectedValue="{Binding number, Mode=OneWay}" Tag="{Binding setting_key}" SelectionChanged="Choose" AutomationProperties.Name="{Binding label}" />
+                                                            <Grid x:Name="path" Visibility="Collapsed">
+                                                                <Grid.ColumnDefinitions>
+                                                                    <ColumnDefinition Width="*" />
+                                                                    <ColumnDefinition Width="Auto" />
+                                                                </Grid.ColumnDefinitions>
+                                                                <Border Height="24" Padding="8,0" CornerRadius="{StaticResource RadiusSm}" Background="{DynamicResource Surface}" BorderBrush="{DynamicResource HairLine}" BorderThickness="1" ToolTip="{Binding path}">
+                                                                    <TextBlock Text="{Binding path}" Style="{StaticResource Mono}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                                                </Border>
+                                                                <Button Grid.Column="1" Style="{StaticResource FillButton}" Height="24" FontWeight="Normal" Margin="8,0,0,0" Content="選擇資料夾…" Tag="{Binding setting_key}" Click="Browse" />
+                                                            </Grid>
+                                                            <!-- 只看的：值前面的字、值；帶著按鈕的（已封存：開啟資料夾）寫在後面 -->
+                                                            <StackPanel x:Name="info" Orientation="Horizontal" Visibility="Collapsed">
+                                                                <TextBlock x:Name="infoLabel" Text="{Binding info_label}" Margin="0,0,4,0" VerticalAlignment="Center" />
+                                                                <TextBlock Text="{Binding value_text}" FontFamily="{StaticResource MonoFont}" VerticalAlignment="Center" />
+                                                                <Button x:Name="open" Style="{StaticResource Flat}" Margin="12,0,0,0" Tag="{Binding setting_key}" Click="OpenFolder">
+                                                                    <TextBlock Text="{Binding button}" Foreground="{DynamicResource Accent}" TextDecorations="Underline" />
+                                                                </Button>
+                                                            </StackPanel>
+                                                        </Grid>
+                                                        <TextBlock Grid.Column="2" Text="{Binding saved_text}" Margin="28,0,16,0" Foreground="{DynamicResource TextMuted}" VerticalAlignment="Center" />
+                                                        <Button x:Name="reset" Grid.Column="3" Style="{StaticResource Flat}" HorizontalAlignment="Right" VerticalAlignment="Center" Tag="{Binding setting_key}" Click="Restore" Visibility="Collapsed">
+                                                            <TextBlock Text="回復建議值" Foreground="{DynamicResource Accent}" TextDecorations="Underline" />
+                                                        </Button>
+                                                    </Grid>
+                                                </Border>
+
+                                                <!-- 使用紀錄的開頭：說明與欄名 -->
+                                                <StackPanel x:Name="ledgerhead" Margin="0,4,0,0" Visibility="Collapsed">
+                                                    <TextBlock Text="每支工具的使用紀錄，最近用過的在前" Margin="0,4" Foreground="{DynamicResource TextMuted}" />
+                                                    <Border BorderBrush="{DynamicResource HairLine}" BorderThickness="0,0,0,1">
+                                                        <Grid Style="{StaticResource LedgerGrid}" TextElement.Foreground="{DynamicResource TextMuted}">
+                                                            <Grid.ColumnDefinitions>
+                                                                <ColumnDefinition Width="*" />
+                                                                <ColumnDefinition Width="128" />
+                                                                <ColumnDefinition Width="56" />
+                                                                <ColumnDefinition Width="128" />
+                                                                <ColumnDefinition Width="56" />
+                                                                <ColumnDefinition Width="128" />
+                                                                <ColumnDefinition Width="72" />
+                                                            </Grid.ColumnDefinitions>
+                                                            <TextBlock Grid.Column="0" Text="工具" VerticalAlignment="Center" />
+                                                            <TextBlock Grid.Column="1" Text="啟用時間" Margin="12,0,0,0" TextAlignment="Right" VerticalAlignment="Center" />
+                                                            <TextBlock Grid.Column="2" Text="開啟次數" TextAlignment="Right" VerticalAlignment="Center" />
+                                                            <TextBlock Grid.Column="3" Text="最後開啟" Margin="12,0,0,0" TextAlignment="Right" VerticalAlignment="Center" />
+                                                            <TextBlock Grid.Column="4" Text="解鎖次數" TextAlignment="Right" VerticalAlignment="Center" />
+                                                            <TextBlock Grid.Column="5" Text="最後解鎖" Margin="12,0,0,0" TextAlignment="Right" VerticalAlignment="Center" />
+                                                            <TextBlock Grid.Column="6" Text="金鑰到期" Margin="12,0,0,0" TextAlignment="Right" VerticalAlignment="Center" />
+                                                        </Grid>
+                                                    </Border>
+                                                </StackPanel>
+
+                                                <!-- 一支工具的使用紀錄；空的寫「—」用介面字 -->
+                                                <Border x:Name="ledger" BorderBrush="{DynamicResource HairLine}" BorderThickness="0,0,0,1" Visibility="Collapsed">
+                                                    <Grid Style="{StaticResource LedgerGrid}">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="*" />
+                                                            <ColumnDefinition Width="128" />
+                                                            <ColumnDefinition Width="56" />
+                                                            <ColumnDefinition Width="128" />
+                                                            <ColumnDefinition Width="56" />
+                                                            <ColumnDefinition Width="128" />
+                                                            <ColumnDefinition Width="72" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <TextBlock Grid.Column="0" Text="{Binding label}" ToolTip="{Binding label}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                                        <TextBlock x:Name="activated" Grid.Column="1" Text="{Binding activated_text}" Style="{StaticResource Mono}" Margin="12,0,0,0" TextAlignment="Right" VerticalAlignment="Center" />
+                                                        <TextBlock Grid.Column="2" Text="{Binding opens}" Style="{StaticResource Mono}" TextAlignment="Right" VerticalAlignment="Center" />
+                                                        <TextBlock x:Name="lastOpen" Grid.Column="3" Text="{Binding last_open_text}" Style="{StaticResource Mono}" Margin="12,0,0,0" TextAlignment="Right" VerticalAlignment="Center" />
+                                                        <TextBlock Grid.Column="4" Text="{Binding unlocks}" Style="{StaticResource Mono}" TextAlignment="Right" VerticalAlignment="Center" />
+                                                        <TextBlock x:Name="lastUnlock" Grid.Column="5" Text="{Binding last_unlock_text}" Style="{StaticResource Mono}" Margin="12,0,0,0" TextAlignment="Right" VerticalAlignment="Center" />
+                                                        <TextBlock Grid.Column="6" Text="{Binding expires_text}" Margin="12,0,0,0" TextAlignment="Right" VerticalAlignment="Center" />
+                                                    </Grid>
+                                                </Border>
+                                            </Grid>
+                                            <DataTemplate.Triggers>
+                                                <DataTrigger Binding="{Binding type}" Value="section">
+                                                    <Setter TargetName="section" Property="Visibility" Value="Visible" />
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding note}" Value="{x:Null}">
+                                                    <Setter TargetName="sectionNote" Property="Visibility" Value="Collapsed" />
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding type}" Value="setting">
+                                                    <Setter TargetName="setting" Property="Visibility" Value="Visible" />
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding desc_text}" Value="">
+                                                    <Setter TargetName="desc" Property="Visibility" Value="Collapsed" />
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding fault_text}" Value="">
+                                                    <Setter TargetName="fault" Property="Visibility" Value="Collapsed" />
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding type}" Value="ledgerhead">
+                                                    <Setter TargetName="ledgerhead" Property="Visibility" Value="Visible" />
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding type}" Value="ledger">
+                                                    <Setter TargetName="ledger" Property="Visibility" Value="Visible" />
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding activated_text}" Value="—">
+                                                    <Setter TargetName="activated" Property="FontFamily" Value="{StaticResource UiFont}" />
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding last_open_text}" Value="—">
+                                                    <Setter TargetName="lastOpen" Property="FontFamily" Value="{StaticResource UiFont}" />
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding last_unlock_text}" Value="—">
+                                                    <Setter TargetName="lastUnlock" Property="FontFamily" Value="{StaticResource UiFont}" />
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding kind}" Value="toggle">
+                                                    <Setter TargetName="toggle" Property="Visibility" Value="Visible" />
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding kind}" Value="choice">
+                                                    <Setter TargetName="choice" Property="Visibility" Value="Visible" />
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding kind}" Value="path">
+                                                    <Setter TargetName="path" Property="Visibility" Value="Visible" />
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding kind}" Value="info">
+                                                    <Setter TargetName="info" Property="Visibility" Value="Visible" />
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding info_label}" Value="">
+                                                    <Setter TargetName="infoLabel" Property="Visibility" Value="Collapsed" />
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding button}" Value="">
+                                                    <Setter TargetName="open" Property="Visibility" Value="Collapsed" />
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding moved}" Value="True">
+                                                    <Setter TargetName="reset" Property="Visibility" Value="Visible" />
+                                                </DataTrigger>
+                                            </DataTemplate.Triggers>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+
+                                <!-- 一項都沒有搜到 -->
+                                <Border Height="32" Margin="0,16,0,0" BorderBrush="{DynamicResource HairLine}" BorderThickness="0,0,0,1">
+                                    <Border.Style>
+                                        <Style TargetType="Border">
+                                            <Setter Property="Visibility" Value="Collapsed" />
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding matched.Count}" Value="0">
+                                                    <Setter Property="Visibility" Value="Visible" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Border.Style>
+                                    <TextBlock Text="沒有符合的設定" Foreground="{DynamicResource TextFaint}" VerticalAlignment="Center" />
+                                </Border>
+                            </StackPanel>
+                        </ScrollViewer>
+
+                        <!-- 看一支工具：上面一段是鎖（鎖定時輸入工具金鑰解鎖，解鎖時倒數與鎖定），下面是那支工具自己的設定畫面（鎖定時看得到、不能改） -->
+                        <Grid Grid.Column="1">
+                            <Grid.Style>
+                                <Style TargetType="Grid">
+                                    <Setter Property="Visibility" Value="Collapsed" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding tools.Count}" Value="1">
+                                            <Setter Property="Visibility" Value="Visible" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Grid.Style>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="*" />
+                            </Grid.RowDefinitions>
+
+                            <Grid Grid.Row="0" DataContext="{Binding tools[0]}" Margin="24,4,32,0">
+                                <!-- 解鎖著：「已解鎖，M:SS 後自動鎖定」，鎖定 -->
+                                <Grid Margin="0,8,0,8">
+                                    <Grid.Style>
+                                        <Style TargetType="Grid">
+                                            <Setter Property="Visibility" Value="Collapsed" />
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding open}" Value="True">
+                                                    <Setter Property="Visibility" Value="Visible" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Grid.Style>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <ContentControl Content="{StaticResource IconLockOpen}" ContentTemplate="{StaticResource LucideIcon14}" Foreground="{DynamicResource Accent}"
+                                                        VerticalAlignment="Center" Margin="0,0,8,0" Focusable="False" />
+                                        <TextBlock Foreground="{DynamicResource TextSecondary}" VerticalAlignment="Center">
+                                            <Run Text="已解鎖，" /><Run x:Name="Left" FontFamily="{StaticResource MonoFont}" Foreground="{DynamicResource Accent}" /><Run Text=" 後自動鎖定" />
+                                        </TextBlock>
+                                    </StackPanel>
+                                    <Button Grid.Column="1" Style="{StaticResource FillButton}" Height="24" FontWeight="Normal" Tag="{Binding tool_no}" Click="Relock" AutomationProperties.Name="鎖定">
+                                        <StackPanel Orientation="Horizontal">
+                                            <ContentControl Content="{StaticResource IconLock}" ContentTemplate="{StaticResource LucideIcon12}" VerticalAlignment="Center" Margin="0,0,6,0" Focusable="False" />
+                                            <TextBlock Text="鎖定" VerticalAlignment="Center" />
+                                        </StackPanel>
+                                    </Button>
+                                </Grid>
+
+                                <!-- 鎖定著：輸入工具金鑰、解鎖 N 分鐘；配不上的原因寫在框下面 -->
+                                <StackPanel Margin="0,8,0,12">
+                                    <StackPanel.Style>
+                                        <Style TargetType="StackPanel">
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding open}" Value="True">
+                                                    <Setter Property="Visibility" Value="Collapsed" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </StackPanel.Style>
+                                    <TextBlock Text="輸入工具金鑰解鎖後才能改" Foreground="{DynamicResource TextSecondary}" />
+                                    <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                                        <TextBlock Text="工具金鑰" Foreground="{DynamicResource TextMuted}" VerticalAlignment="Center" />
+                                        <Border Width="320" Margin="8,0">
+                                            <Border.Style>
+                                                <Style TargetType="Border" BasedOn="{StaticResource SearchFrame}">
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding answer.kind}" Value="error">
+                                                            <Setter Property="BorderBrush" Value="{DynamicResource Danger}" />
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </Border.Style>
+                                            <PasswordBox x:Name="Code" Style="{StaticResource SearchSecret}" KeyDown="CodeKey" AutomationProperties.Name="工具金鑰" />
+                                        </Border>
+                                        <Button Style="{StaticResource FillButton}" Height="24" Background="{DynamicResource Accent}" Foreground="{DynamicResource OnAccent}"
+                                                BorderBrush="Transparent" Tag="{Binding tool_no}" Click="Unlock">
+                                            <TextBlock><Run Text="解鎖" /> <Run Text="{Binding minutes, Mode=OneWay}" /> <Run Text="分鐘" /></TextBlock>
+                                        </Button>
+                                    </StackPanel>
+                                    <TextBlock Margin="56,4,0,0" Text="{Binding answer.message}" Foreground="{DynamicResource Danger}" TextWrapping="Wrap">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock">
+                                                <Setter Property="Visibility" Value="Collapsed" />
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding answer.kind}" Value="error">
+                                                        <Setter Property="Visibility" Value="Visible" />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
+                                    <Border Height="1" Margin="0,12,0,0" Background="{DynamicResource HairLine}" />
+                                </StackPanel>
+                            </Grid>
+
+                            <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                                <ContentControl Content="{Binding screen}" Margin="0" Focusable="False" IsEnabled="{Binding tools[0].open, FallbackValue=False}" />
+                            </ScrollViewer>
+                        </Grid>
+                    </Grid>
+
+                    <!-- 全部回復建議值先問一次：貼在按鈕下面，點外面或 Esc 收起 -->
+                    <Grid x:Name="Confirm" Grid.Row="0" Grid.RowSpan="2" Visibility="Collapsed" Background="Transparent" MouseLeftButtonDown="CancelRevert">
+                        <Grid Width="280" Margin="0,44,44,0" HorizontalAlignment="Right" VerticalAlignment="Top" MouseLeftButtonDown="KeepOpen">
+                            <Border CornerRadius="{StaticResource RadiusMd}" Background="{DynamicResource Surface}" IsHitTestVisible="False">
+                                <Border.Effect>
+                                    <DropShadowEffect BlurRadius="32" ShadowDepth="6" Direction="270" Opacity="0.16" />
+                                </Border.Effect>
+                            </Border>
+                            <Border Padding="12" CornerRadius="{StaticResource RadiusMd}" Background="{DynamicResource Surface}" BorderBrush="{DynamicResource Divider}" BorderThickness="1">
+                                <StackPanel>
+                                    <TextBlock Text="全部回復建議值？" FontWeight="SemiBold" />
+                                    <TextBlock Text="只重設這台電腦上的偏好，不影響已安裝的工具。" Margin="0,4,0,0" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap" />
+                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
+                                        <Button Style="{StaticResource FillButton}" Height="24" FontWeight="Normal" Content="取消" Click="CancelRevert" />
+                                        <Button x:Name="ConfirmRevert" Style="{StaticResource FillButton}" Height="24" Margin="8,0,0,0" Background="{DynamicResource Accent}" Foreground="{DynamicResource OnAccent}"
+                                                BorderBrush="Transparent" Content="全部回復" Click="RevertAll" />
+                                    </StackPanel>
+                                </StackPanel>
+                            </Border>
+                        </Grid>
+                    </Grid>
+                </Grid>
+            </Border>
+        </Grid>
+    </Grid>
+</UserControl>

@@ -1,0 +1,852 @@
+﻿<UserControl x:Class="ProcessMonitor.Board"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:sys="clr-namespace:System;assembly=System.Runtime"
+             xmlns:local="clr-namespace:ProcessMonitor"
+             xmlns:hx="clr-namespace:HelixStudio.Contract;assembly=HelixStudio.Contract"
+             xmlns:logic="clr-namespace:ProcessMonitor.Logic"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             mc:Ignorable="d" d:DataContext="{d:DesignInstance Type=logic:MonitorLogic+BoardView}"
+             IsVisibleChanged="Shown"
+             FontFamily="{StaticResource UiFont}" FontSize="{DynamicResource Text}" Foreground="{DynamicResource TextPrimary}">
+
+    <!-- 軟體監控：左邊軟體清單與整台的黑盒子，右邊選到的那一個（專注、結束、近 10 分鐘、黑盒子、網路、元件、資訊）；照畫布「軟體監控 › 主畫面」 -->
+    <UserControl.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="/ProcessMonitor;component/Styles.xaml" />
+            </ResourceDictionary.MergedDictionaries>
+
+            <!-- 數字：等寬字靠右 -->
+            <Style x:Key="Number" TargetType="TextBlock" BasedOn="{StaticResource Mono}">
+                <Setter Property="TextAlignment" Value="Right" />
+            </Style>
+
+            <!-- 清除搜尋：框裡沒有字時按不了 -->
+            <Style x:Key="Clear" TargetType="Button" BasedOn="{StaticResource Glyph}">
+                <Setter Property="Width" Value="20" />
+                <Setter Property="Height" Value="20" />
+                <Setter Property="Margin" Value="0,0,-4,0" />
+                <Setter Property="ToolTip" Value="清除搜尋" />
+                <Setter Property="AutomationProperties.Name" Value="清除搜尋" />
+                <Setter Property="Content" Value="{StaticResource IconX}" />
+                <Setter Property="ContentTemplate" Value="{StaticResource LucideIcon}" />
+            </Style>
+
+            <!-- 灰字說明（例：沒勾 CPU、磁碟，不調整） -->
+            <Style x:Key="Muted" TargetType="TextBlock">
+                <Setter Property="Foreground" Value="{DynamicResource TextMuted}" />
+                <Setter Property="VerticalAlignment" Value="Center" />
+                <Setter Property="TextWrapping" Value="Wrap" />
+            </Style>
+
+            <!-- 清單（元件、資訊）的一列：至少 32 高，底下一條細線 -->
+            <Style x:Key="ListRow" TargetType="Border">
+                <Setter Property="MinHeight" Value="32" />
+                <Setter Property="Padding" Value="16,4" />
+                <Setter Property="BorderBrush" Value="{DynamicResource HairLine}" />
+                <Setter Property="BorderThickness" Value="0,0,0,1" />
+            </Style>
+
+            <!-- 工作管理員「設定優先順序」給專注的那一支挑的五階 -->
+            <x:Array x:Key="UpLevels" Type="sys:String">
+                <sys:String>即時</sys:String>
+                <sys:String>高</sys:String>
+                <sys:String>在標準以上</sys:String>
+                <sys:String>標準</sys:String>
+                <sys:String>在標準以下</sys:String>
+            </x:Array>
+        </ResourceDictionary>
+    </UserControl.Resources>
+
+    <Grid Background="{DynamicResource ContentBack}">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <!-- 做不到的那一件事：照共用的通知橫幅「動作沒做完」：哪一個動作沒做完、固定的那一句、下面是系統的原文；看日誌換到平台的日誌（只看軟體監控的），按叉叉收掉 -->
+        <Border Grid.Row="0" Padding="16,12" Background="{DynamicResource DangerBack}" BorderBrush="{DynamicResource HairLine}" BorderThickness="0,0,0,1">
+            <Border.Style>
+                <Style TargetType="Border">
+                    <Style.Triggers>
+                        <DataTrigger Binding="{Binding notice}" Value="">
+                            <Setter Property="Visibility" Value="Collapsed" />
+                        </DataTrigger>
+                        <DataTrigger Binding="{Binding notice}" Value="{x:Null}">
+                            <Setter Property="Visibility" Value="Collapsed" />
+                        </DataTrigger>
+                    </Style.Triggers>
+                </Style>
+            </Border.Style>
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <ContentControl Grid.Column="0" Content="{StaticResource IconCircleAlert}" ContentTemplate="{StaticResource LucideIcon16}" Foreground="{DynamicResource Danger}" Margin="0,4,12,0" VerticalAlignment="Top" Focusable="False" />
+                <StackPanel Grid.Column="1">
+                    <TextBlock Text="{Binding notice_title}" FontWeight="SemiBold" Foreground="{DynamicResource Danger}" TextWrapping="Wrap" />
+                    <TextBlock Margin="0,4,0,0" Text="已記進日誌。再做一次；還是不行，到日誌匯出那段時間交給負責的人。" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap" />
+                    <TextBlock Margin="0,4,0,0" Text="{Binding notice}" Style="{StaticResource Mono}" Foreground="{DynamicResource TextFaint}" TextWrapping="Wrap" />
+                </StackPanel>
+                <Button Grid.Column="2" Style="{StaticResource Plain}" Height="24" Margin="12,0,0,0" VerticalAlignment="Top" FontWeight="SemiBold" Content="看日誌" Click="SeeLog" />
+                <Button Grid.Column="3" Style="{StaticResource Glyph}" Width="24" Height="24" Margin="8,0,0,0" VerticalAlignment="Top" ToolTip="關閉" AutomationProperties.Name="關閉"
+                        Content="{StaticResource IconX}" ContentTemplate="{StaticResource LucideIcon}" Foreground="{DynamicResource TextPrimary}" Click="NoticeDropped" />
+            </Grid>
+        </Border>
+
+        <!-- 沒有系統管理員權限 -->
+        <Border Grid.Row="1" Padding="16,12" Background="{DynamicResource Surface}" BorderBrush="{DynamicResource HairLine}" BorderThickness="0,0,0,1">
+            <Border.Style>
+                <Style TargetType="Border">
+                    <Setter Property="Visibility" Value="Collapsed" />
+                    <Style.Triggers>
+                        <DataTrigger Binding="{Binding admin}" Value="False">
+                            <Setter Property="Visibility" Value="Visible" />
+                        </DataTrigger>
+                    </Style.Triggers>
+                </Style>
+            </Border.Style>
+            <Grid>
+                <Border Width="3" Margin="-16,-12,0,-12" HorizontalAlignment="Left" Background="{DynamicResource Accent}" />
+                <DockPanel>
+                    <Button DockPanel.Dock="Right" Style="{StaticResource Primary}" Margin="16,0,0,0" Content="以系統管理員重新開啟" Click="Elevated" />
+                    <TextBlock VerticalAlignment="Center" TextWrapping="Wrap">
+                        <Run Text="沒有系統管理員權限" FontWeight="SemiBold" /><Run Text=" · 量不到每個軟體的下載、上傳；專注、結束做不了" />
+                    </TextBlock>
+                </DockPanel>
+            </Grid>
+        </Border>
+
+        <!-- 沒有回應：卡最久的那一個；好幾支時寫「X 等 N 支沒有回應」 -->
+        <Border Grid.Row="2" Padding="16,12" Background="{DynamicResource DangerBack}" BorderBrush="{DynamicResource HairLine}" BorderThickness="0,0,0,1" DataContext="{Binding hang}">
+            <Border.Style>
+                <Style TargetType="Border">
+                    <Style.Triggers>
+                        <DataTrigger Binding="{Binding}" Value="{x:Null}">
+                            <Setter Property="Visibility" Value="Collapsed" />
+                        </DataTrigger>
+                    </Style.Triggers>
+                </Style>
+            </Border.Style>
+            <Grid>
+                <Border Width="3" Margin="-16,-12,0,-12" HorizontalAlignment="Left" Background="{DynamicResource Danger}" />
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <DockPanel Grid.Row="0" Grid.Column="0" MaxWidth="360" Margin="0,0,12,4">
+                        <TextBlock DockPanel.Dock="Right" Padding="4,0,0,0" Text="{Binding tail}" FontWeight="SemiBold" Foreground="{DynamicResource Danger}" />
+                        <TextBlock Text="{Binding name}" FontWeight="SemiBold" Foreground="{DynamicResource Danger}" TextTrimming="CharacterEllipsis" />
+                    </DockPanel>
+                    <TextBlock Grid.Row="0" Grid.Column="1" Margin="0,0,0,4" TextWrapping="Wrap">
+                        <Run Text="{Binding since_text, Mode=OneWay}" FontFamily="{StaticResource MonoFont}" /><Run Text=" 起 · " /><Run Text="{Binding word, Mode=OneWay}" /><Run Text="：CPU " /><Run Text="{Binding cpu, Mode=OneWay}" FontFamily="{StaticResource MonoFont}" /><Run Text="、磁碟寫入 " /><Run Text="{Binding write, Mode=OneWay}" FontFamily="{StaticResource MonoFont}" /><Run>
+                            <Run.Style>
+                                <Style TargetType="Run">
+                                    <Setter Property="Text" Value="" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding idle}" Value="True">
+                                            <Setter Property="Text" Value=" · 它多半在等別的東西（例：網路、別的軟體），專注幫不上" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Run.Style>
+                        </Run>
+                    </TextBlock>
+                    <TextBlock Grid.Row="1" Grid.Column="0" Margin="0,0,12,0" Text="同一時間吃最多" Foreground="{DynamicResource TextMuted}" />
+                    <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding tops, Converter={StaticResource Dash}}" TextWrapping="Wrap" />
+                    <Grid Grid.RowSpan="2" Grid.Column="2" Margin="16,0,0,0" VerticalAlignment="Center"
+                          IsEnabled="{Binding DataContext.admin, RelativeSource={RelativeSource AncestorType=UserControl}}">
+                        <Button Style="{StaticResource Primary}" Content="專注它" Tag="{Binding key}" Click="HangFocused" Visibility="{Binding focused, Converter={StaticResource Hidden}}" />
+                        <Button Style="{StaticResource Primary}" Content="取消專注" Tag="{Binding key}" Click="Unfocused" Visibility="{Binding focused, Converter={StaticResource Shown}}" />
+                    </Grid>
+                    <local:HoldButton Grid.RowSpan="2" Grid.Column="3" Margin="16,0,0,0" VerticalAlignment="Center" Style="{StaticResource Hold}" Content="按住結束"
+                                      IsEnabled="{Binding DataContext.admin, RelativeSource={RelativeSource AncestorType=UserControl}}" Tag="{Binding key}" Held="Ended" />
+                </Grid>
+            </Grid>
+        </Border>
+
+        <Grid Grid.Row="3">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="618*" />
+                <ColumnDefinition Width="382*" />
+            </Grid.ColumnDefinitions>
+
+            <!-- 左：軟體清單、整台的黑盒子 -->
+            <Border Grid.Column="0" BorderBrush="{DynamicResource HairLine}" BorderThickness="0,0,1,0">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="48" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+
+                    <Border Grid.Row="0" Padding="12,0" BorderBrush="{DynamicResource HairLine}" BorderThickness="0,0,0,1">
+                        <DockPanel>
+                            <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" Margin="-4,0,12,0" VerticalAlignment="Bottom">
+                                <RadioButton GroupName="left" Style="{StaticResource Tab}" IsChecked="{Binding side_programs, Mode=OneWay}" Tag="programs" Click="SidePicked">
+                                    <TextBlock><Run Text="軟體 " /><Run Text="{Binding program_count, Mode=OneWay}" Style="{StaticResource Count}" /></TextBlock>
+                                </RadioButton>
+                                <RadioButton GroupName="left" Style="{StaticResource Tab}" IsChecked="{Binding side_machine, Mode=OneWay}" Tag="machine" Click="SidePicked">
+                                    <TextBlock><Run Text="黑盒子 " /><Run Text="{Binding machine_count, Mode=OneWay}" Style="{StaticResource Count}" /></TextBlock>
+                                </RadioButton>
+                            </StackPanel>
+
+                            <!-- 整台的黑盒子：以軟體、來源或內容搜尋；搜尋時寫「N 筆中 M 筆」；複製搜到的全部 -->
+                            <DockPanel VerticalAlignment="Center" Visibility="{Binding side_machine, Converter={StaticResource Shown}, FallbackValue=Collapsed}">
+                                <Button DockPanel.Dock="Right" Style="{StaticResource Plain}" Margin="8,0,0,0" ToolTip="照現在搜到的，連時間一起複製" IsEnabled="{Binding machine_none, Converter={StaticResource Not}}" Click="MachineCopied">
+                                    <StackPanel Orientation="Horizontal">
+                                        <ContentControl Content="{StaticResource IconCopy}" ContentTemplate="{StaticResource LucideIcon}" Foreground="{DynamicResource TextPrimary}" Margin="0,0,8,0" VerticalAlignment="Center" />
+                                        <TextBlock><TextBlock.Style><Style TargetType="TextBlock"><Setter Property="Text" Value="複製" /><Style.Triggers><DataTrigger Binding="{Binding machine_copied}" Value="True"><Setter Property="Text" Value="已複製" /></DataTrigger></Style.Triggers></Style></TextBlock.Style></TextBlock>
+                                    </StackPanel>
+                                </Button>
+                                <TextBlock DockPanel.Dock="Right" Margin="8,0,0,0" Text="{Binding machine_count_text}" Style="{StaticResource Mono}" Foreground="{DynamicResource TextMuted}" VerticalAlignment="Center"
+                                           Visibility="{Binding machine_counted, Converter={StaticResource Shown}}" />
+                                <Border Style="{StaticResource SearchFrame}">
+                                    <DockPanel>
+                                        <ContentControl DockPanel.Dock="Left" Content="{StaticResource IconSearch}" ContentTemplate="{StaticResource LucideIcon}" Foreground="{DynamicResource TextFaint}" Margin="0,0,8,0" VerticalAlignment="Center" />
+                                        <Button DockPanel.Dock="Right" Style="{StaticResource Clear}" IsEnabled="{Binding Text, ElementName=MachineSearch, Converter={StaticResource Filled}}" Click="MachineCleared" />
+                                        <Grid>
+                                            <TextBox x:Name="MachineSearch" Style="{StaticResource SearchBox}" Text="{Binding machine_query, Mode=OneWay}" AutomationProperties.Name="搜尋整台的黑盒子" TextChanged="MachineSearched" />
+                                            <TextBlock Text="以軟體、來源或內容搜尋" Foreground="{DynamicResource TextFaint}" IsHitTestVisible="False" VerticalAlignment="Center"
+                                                       Visibility="{Binding Text, ElementName=MachineSearch, Converter={StaticResource BlankShown}}" />
+                                        </Grid>
+                                    </DockPanel>
+                                </Border>
+                            </DockPanel>
+                        </DockPanel>
+                    </Border>
+
+                    <!-- 軟體清單：共用表格；工具列只開搜尋（以名稱、路徑或簽章者），「工具」裡有欄位…；一開始照下載多到少排，調過欄的照存的；專注中的排最上面；右鍵是專注與結束（HelixStudio 自己沒有） -->
+                    <hx:Table x:Name="Programs" Grid.Row="1" ItemsSource="{Binding rows}" SelectedItem="{Binding picked_row, Mode=OneWay}" KeyPath="key" PinPath="top"
+                              Toolbar="True" Searchable="True" Query="{Binding program_query, Mode=OneWay}" QueryHint="搜尋軟體名稱、路徑、簽章者" QueryLabel="搜尋軟體" Filtered="ProgramFiltered"
+                              Sort="down" Descending="True"
+                              Layout="{Binding program_layout, Mode=OneWay}" Empty="沒有符合的軟體" Picked="ProgramPicked" LayoutChanged="ProgramLaidOut" ContextMenuOpening="MenuOpening"
+                              Visibility="{Binding side_programs, Converter={StaticResource Shown}, FallbackValue=Collapsed}">
+                        <hx:Table.Columns>
+                            <hx:TableColumn Key="name" Header="軟體" Path="name" TipPath="path" Width="120" Main="True" Ascending="True" />
+                            <hx:TableColumn Key="path" Header="路徑" Path="path" Width="120" Grow="True" Mono="True" Ascending="True" />
+                            <hx:TableColumn Key="cpu" Header="CPU" Path="cpu" SortPath="cpu_value" Width="56" Number="True" />
+                            <hx:TableColumn Key="mem" Header="記憶體" Path="mem" SortPath="mem_value" Width="72" Number="True" />
+                            <hx:TableColumn Key="down" Header="下載" Path="down" SortPath="down_value" Width="80" Number="True" />
+                            <hx:TableColumn Key="up" Header="上傳" Path="up" SortPath="up_value" Width="80" Number="True" />
+                            <hx:TableColumn Key="disk" Header="磁碟讀寫" Path="disk" SortPath="disk_value" Width="80" Number="True" Hide="True" />
+                            <hx:TableColumn Key="run" Header="執行時間" Path="run" SortPath="run_value" Width="80" Number="True" Hide="True" />
+                            <hx:TableColumn Key="crash" Header="閃退" Path="crash" SortPath="crash_value" Width="48" Number="True" />
+                            <hx:TableColumn Key="signer" Header="簽章者" Path="signer" Width="120" Ascending="True" Hide="True" />
+                            <hx:TableColumn Key="state" Header="狀態" Path="state" InkPath="state_ink" BoldPath="state_bold" Width="160" Ascending="True" />
+                            <hx:TableColumn Key="gpu" Header="GPU" Path="gpu" SortPath="gpu_value" Width="56" Number="True" Hide="True" />
+                            <hx:TableColumn Key="threads" Header="執行緒" Path="threads" SortPath="threads_value" Width="56" Number="True" Hide="True" />
+                            <hx:TableColumn Key="handles" Header="控制代碼" Path="handles" SortPath="handles_value" Width="64" Number="True" Hide="True" />
+                        </hx:Table.Columns>
+                        <hx:Table.ContextMenu>
+                            <ContextMenu Style="{StaticResource Menu}">
+                                <MenuItem Padding="12,0" IsEnabled="{Binding Tag.off, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource Not}}" Click="MenuFocused">
+                                    <MenuItem.Header>
+                                        <TextBlock Text="{Binding Tag.focus_text, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                                    </MenuItem.Header>
+                                </MenuItem>
+                                <Separator />
+                                <local:HoldButton Style="{StaticResource HoldRow}" Width="210" Content="按住結束"
+                                                  IsEnabled="{Binding Tag.off, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource Not}}"
+                                                  Tag="{Binding Tag.key, RelativeSource={RelativeSource AncestorType=ContextMenu}}" Held="MenuEnded" />
+                                <MenuItem Padding="12,0" IsHitTestVisible="False" Focusable="False">
+                                    <MenuItem.Style>
+                                        <Style TargetType="MenuItem" BasedOn="{StaticResource {x:Type MenuItem}}">
+                                            <Setter Property="Visibility" Value="Collapsed" />
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding Tag.off, RelativeSource={RelativeSource AncestorType=ContextMenu}}" Value="True">
+                                                    <Setter Property="Visibility" Value="Visible" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </MenuItem.Style>
+                                    <MenuItem.Header>
+                                        <TextBlock Text="{Binding Tag.why, RelativeSource={RelativeSource AncestorType=ContextMenu}}" Foreground="{DynamicResource TextMuted}" />
+                                    </MenuItem.Header>
+                                </MenuItem>
+                            </ContextMenu>
+                        </hx:Table.ContextMenu>
+                    </hx:Table>
+
+                    <!-- 整台的黑盒子：每個軟體的每一筆照時間排在一起；沒有紀錄就是空的視窗 -->
+                    <local:BlackBox Grid.Row="1" Margin="8" MinHeight="160" Style="{StaticResource BlackBox}" AutomationProperties.Name="整台的黑盒子" Lines="{Binding machine_text}"
+                                    Visibility="{Binding side_machine, Converter={StaticResource Shown}, FallbackValue=Collapsed}" />
+                </Grid>
+            </Border>
+
+            <!-- 右：選到的那一個；視窗矮時整個右邊一起捲，黑盒子不會被擠到看不見 -->
+            <ScrollViewer x:Name="Side" Grid.Column="1" VerticalScrollBarVisibility="Auto" Background="{DynamicResource Surface}">
+                <Grid Height="{Binding ViewportHeight, ElementName=Side}" MinHeight="620" DataContext="{Binding detail}">
+                    <Grid.Style>
+                        <Style TargetType="Grid">
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding}" Value="{x:Null}">
+                                    <Setter Property="Visibility" Value="Hidden" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </Grid.Style>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="48" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+
+                    <!-- 名稱；它現在怎樣（同狀態欄）＋已執行多久；完整路徑（同名的軟體靠它分，太長就換行） -->
+                    <Border Grid.Row="0" Padding="16,12" BorderBrush="{DynamicResource HairLine}" BorderThickness="0,0,0,1">
+                        <StackPanel>
+                            <TextBlock Text="{Binding name}" FontSize="{DynamicResource Title}" FontWeight="SemiBold" TextWrapping="Wrap" />
+                            <TextBlock Text="{Binding state}" TextWrapping="Wrap">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Foreground" Value="{DynamicResource TextMuted}" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding state_ink}" Value="Accent">
+                                                <Setter Property="Foreground" Value="{DynamicResource Accent}" />
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding state_ink}" Value="Danger">
+                                                <Setter Property="Foreground" Value="{DynamicResource Danger}" />
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding state_ink}" Value="Success">
+                                                <Setter Property="Foreground" Value="{DynamicResource Success}" />
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding state_bold}" Value="True">
+                                                <Setter Property="FontWeight" Value="SemiBold" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                            <TextBlock Text="{Binding path}" Style="{StaticResource Mono}" Foreground="{DynamicResource TextMuted}" TextWrapping="Wrap" />
+                        </StackPanel>
+                    </Border>
+
+                    <!-- HelixStudio 自己沒有控制：不讓自己卡住或關掉，寫一行為什麼 -->
+                    <Border Grid.Row="1" Padding="16,6" BorderBrush="{DynamicResource HairLine}" BorderThickness="0,0,0,1" Visibility="{Binding self, Converter={StaticResource Shown}}">
+                        <TextBlock Text="HelixStudio 自己 · 不讓出、不被調" Foreground="{DynamicResource TextMuted}" />
+                    </Border>
+
+                    <!-- 控制：專注、結束；不能按時旁邊寫原因 -->
+                    <Border Grid.Row="2" Padding="0,0,0,8" BorderBrush="{DynamicResource HairLine}" BorderThickness="0,0,0,1" Visibility="{Binding control, Converter={StaticResource Shown}}">
+                        <StackPanel>
+                            <TextBlock Height="32" Padding="16,0" Text="控制" FontWeight="SemiBold" LineHeight="32" LineStackingStrategy="BlockLineHeight" />
+                            <Grid Height="32" Margin="16,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="12" />
+                                    <ColumnDefinition Width="88" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <ContentControl Content="{StaticResource IconTarget}" ContentTemplate="{StaticResource LucideIcon}" Foreground="{DynamicResource TextMuted}" VerticalAlignment="Center" />
+                                <TextBlock Grid.Column="1" Margin="8,0,0,0" Text="專注" VerticalAlignment="Center" />
+                                <TextBlock Grid.Column="2" Margin="0,0,8,0" Text="{Binding focus_value, Converter={StaticResource Dash}}" ToolTip="{Binding focus_value}" Foreground="{DynamicResource TextMuted}" TextAlignment="Right" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                <ToggleButton Grid.Column="3" Style="{StaticResource Switch}" AutomationProperties.Name="專注" IsChecked="{Binding focused, Mode=OneWay}"
+                                              IsEnabled="{Binding off, Converter={StaticResource Not}}" Click="FocusSwitched" />
+                            </Grid>
+                            <Grid Height="32" Margin="16,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="12" />
+                                    <ColumnDefinition Width="88" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <ContentControl Content="{StaticResource IconCircleX}" ContentTemplate="{StaticResource LucideIcon}" Foreground="{DynamicResource TextMuted}" VerticalAlignment="Center" />
+                                <TextBlock Grid.Column="1" Margin="8,0,0,0" Text="結束" VerticalAlignment="Center" />
+                                <TextBlock Grid.Column="2" Margin="0,0,8,0" Text="{Binding end_value, Converter={StaticResource Dash}}" ToolTip="{Binding end_value}" Foreground="{DynamicResource TextMuted}" TextAlignment="Right" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                <local:HoldButton Grid.Column="3" Style="{StaticResource Hold}" Content="按住結束" Tag="{Binding key}"
+                                                  IsEnabled="{Binding off, Converter={StaticResource Not}}" Held="Ended" />
+                            </Grid>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- 近 10 分鐘：CPU、記憶體、下載、上傳，現在與最高；CPU 的線固定 0 到 100% -->
+                    <Border Grid.Row="3" Padding="16,0,16,8" BorderBrush="{DynamicResource HairLine}" BorderThickness="0,0,0,1">
+                        <StackPanel>
+                            <TextBlock Height="32" Text="近 10 分鐘" FontWeight="SemiBold" LineHeight="32" LineStackingStrategy="BlockLineHeight" />
+                            <Grid Height="24">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="56" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="88" />
+                                    <ColumnDefinition Width="88" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="2" Text="現在" Foreground="{DynamicResource TextMuted}" TextAlignment="Right" VerticalAlignment="Center" />
+                                <TextBlock Grid.Column="3" Margin="8,0,0,0" Text="最高" Foreground="{DynamicResource TextMuted}" TextAlignment="Right" VerticalAlignment="Center" />
+                            </Grid>
+                            <ItemsControl ItemsSource="{Binding metrics}" Focusable="False">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate DataType="{x:Type logic:MonitorLogic+MetricRow}">
+                                        <Grid Height="32">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="56" />
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="88" />
+                                                <ColumnDefinition Width="88" />
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Text="{Binding label}" Foreground="{DynamicResource TextMuted}" VerticalAlignment="Center" />
+                                            <Border x:Name="Chart" Grid.Column="1" Height="24" Margin="8,0">
+                                                <Polyline Stroke="{DynamicResource TextMuted}" StrokeThickness="1.5">
+                                                    <Polyline.Points>
+                                                        <MultiBinding Converter="{StaticResource Points}">
+                                                            <Binding Path="values" />
+                                                            <Binding Path="ActualWidth" ElementName="Chart" />
+                                                            <Binding Path="ActualHeight" ElementName="Chart" />
+                                                            <Binding Path="top_value" />
+                                                        </MultiBinding>
+                                                    </Polyline.Points>
+                                                </Polyline>
+                                            </Border>
+                                            <TextBlock Grid.Column="2" Text="{Binding now, Converter={StaticResource Dash}}" Style="{StaticResource Number}" VerticalAlignment="Center" />
+                                            <TextBlock Grid.Column="3" Margin="8,0,0,0" Text="{Binding top, Converter={StaticResource Dash}}" Style="{StaticResource Number}" VerticalAlignment="Center" />
+                                        </Grid>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- 分頁：黑盒子、網路、元件寫幾筆；資訊是固定的幾項，不寫 -->
+                    <Border Grid.Row="4" Padding="8,0" BorderBrush="{DynamicResource HairLine}" BorderThickness="0,0,0,1">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Bottom">
+                            <RadioButton GroupName="right" Style="{StaticResource Tab}" IsChecked="{Binding DataContext.tab_box, Mode=OneWay, RelativeSource={RelativeSource AncestorType=UserControl}}" Tag="box" Click="TabPicked">
+                                <TextBlock><Run Text="黑盒子 " /><Run Text="{Binding box_count, Mode=OneWay}" Style="{StaticResource Count}" /></TextBlock>
+                            </RadioButton>
+                            <RadioButton GroupName="right" Style="{StaticResource Tab}" IsChecked="{Binding DataContext.tab_net, Mode=OneWay, RelativeSource={RelativeSource AncestorType=UserControl}}" Tag="net" Click="TabPicked">
+                                <TextBlock><Run Text="網路 " /><Run Text="{Binding net_count, Mode=OneWay}" Style="{StaticResource Count}" /></TextBlock>
+                            </RadioButton>
+                            <RadioButton GroupName="right" Style="{StaticResource Tab}" IsChecked="{Binding DataContext.tab_module, Mode=OneWay, RelativeSource={RelativeSource AncestorType=UserControl}}" Tag="module" Click="TabPicked">
+                                <TextBlock><Run Text="元件 " /><Run Text="{Binding module_count, Mode=OneWay}" Style="{StaticResource Count}" /></TextBlock>
+                            </RadioButton>
+                            <RadioButton GroupName="right" Style="{StaticResource Tab}" IsChecked="{Binding DataContext.tab_info, Mode=OneWay, RelativeSource={RelativeSource AncestorType=UserControl}}" Tag="info" Click="TabPicked" Content="資訊" />
+                        </StackPanel>
+                    </Border>
+
+                    <!-- 黑盒子：只有它的那幾筆；以來源或內容搜尋；搜尋時寫「N 筆中 M 筆」；複製搜到的全部 -->
+                    <Grid Grid.Row="5" Visibility="{Binding DataContext.tab_box, RelativeSource={RelativeSource AncestorType=UserControl}, Converter={StaticResource Shown}, FallbackValue=Collapsed}">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="40" />
+                            <RowDefinition Height="*" />
+                        </Grid.RowDefinitions>
+                        <Border Grid.Row="0" Padding="16,0" BorderBrush="{DynamicResource HairLine}" BorderThickness="0,0,0,1">
+                            <DockPanel VerticalAlignment="Center">
+                                <Button DockPanel.Dock="Right" Style="{StaticResource Plain}" Margin="8,0,0,0" ToolTip="照現在搜到的，連時間一起複製" IsEnabled="{Binding box_none, Converter={StaticResource Not}}" Tag="{Binding key}" Click="BoxCopied">
+                                    <StackPanel Orientation="Horizontal">
+                                        <ContentControl Content="{StaticResource IconCopy}" ContentTemplate="{StaticResource LucideIcon}" Foreground="{DynamicResource TextPrimary}" Margin="0,0,8,0" VerticalAlignment="Center" />
+                                        <TextBlock><TextBlock.Style><Style TargetType="TextBlock"><Setter Property="Text" Value="複製" /><Style.Triggers><DataTrigger Binding="{Binding box_copied}" Value="True"><Setter Property="Text" Value="已複製" /></DataTrigger></Style.Triggers></Style></TextBlock.Style></TextBlock>
+                                    </StackPanel>
+                                </Button>
+                                <TextBlock DockPanel.Dock="Right" Margin="8,0,0,0" Text="{Binding box_count_text}" Style="{StaticResource Mono}" Foreground="{DynamicResource TextMuted}" VerticalAlignment="Center"
+                                           Visibility="{Binding box_counted, Converter={StaticResource Shown}}" />
+                                <Border Style="{StaticResource SearchFrame}">
+                                    <DockPanel>
+                                        <ContentControl DockPanel.Dock="Left" Content="{StaticResource IconSearch}" ContentTemplate="{StaticResource LucideIcon}" Foreground="{DynamicResource TextFaint}" Margin="0,0,8,0" VerticalAlignment="Center" />
+                                        <Button DockPanel.Dock="Right" Style="{StaticResource Clear}" IsEnabled="{Binding Text, ElementName=BoxSearch, Converter={StaticResource Filled}}" Click="BoxCleared" />
+                                        <Grid>
+                                            <TextBox x:Name="BoxSearch" Style="{StaticResource SearchBox}" Text="{Binding DataContext.box_query, Mode=OneWay, RelativeSource={RelativeSource AncestorType=UserControl}}" AutomationProperties.Name="搜尋黑盒子" TextChanged="BoxSearched" />
+                                            <TextBlock Text="以來源或內容搜尋" Foreground="{DynamicResource TextFaint}" IsHitTestVisible="False" VerticalAlignment="Center"
+                                                       Visibility="{Binding Text, ElementName=BoxSearch, Converter={StaticResource BlankShown}}" />
+                                        </Grid>
+                                    </DockPanel>
+                                </Border>
+                            </DockPanel>
+                        </Border>
+                        <local:BlackBox Grid.Row="1" Margin="8,0,8,8" MinHeight="160" Style="{StaticResource BlackBox}" AutomationProperties.Name="黑盒子" Lines="{Binding box_text}" />
+                    </Grid>
+
+                    <!-- 網路：它連出去的、它開著等別人連進來的；點位址用黑盒子搜它 -->
+                    <hx:Table x:Name="NetTable" Grid.Row="5" MinHeight="160" ItemsSource="{Binding net}" Selectable="False" Layout="{Binding DataContext.net_layout, Mode=OneWay, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                              Empty="沒有連線" Linked="Found" LayoutChanged="NetLaidOut" Visibility="{Binding DataContext.tab_net, RelativeSource={RelativeSource AncestorType=UserControl}, Converter={StaticResource Shown}, FallbackValue=Collapsed}">
+                        <hx:Table.Columns>
+                            <hx:TableColumn Key="addr" Header="位址" Path="addr" Width="160" Main="True" Grow="True" Mono="True" Link="True" LinkTip="在黑盒子找它" Ascending="True" />
+                            <hx:TableColumn Key="dir" Header="往來" Path="dir" Width="56" Ascending="True" />
+                            <hx:TableColumn Key="down" Header="下載" Path="down" SortPath="down_value" Width="80" Number="True" />
+                            <hx:TableColumn Key="up" Header="上傳" Path="up" SortPath="up_value" Width="80" Number="True" />
+                        </hx:Table.Columns>
+                    </hx:Table>
+
+                    <!-- 元件：它載入的 dll；名稱下一行寫完整路徑（同名的靠路徑分，太長就換行）；點元件用黑盒子搜它 -->
+                    <Grid Grid.Row="5" Visibility="{Binding DataContext.tab_module, RelativeSource={RelativeSource AncestorType=UserControl}, Converter={StaticResource Shown}, FallbackValue=Collapsed}">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="32" />
+                            <RowDefinition Height="*" />
+                        </Grid.RowDefinitions>
+                        <Border Grid.Row="0" Padding="16,0" BorderBrush="{DynamicResource HairLine}" BorderThickness="0,0,0,1">
+                            <Grid VerticalAlignment="Center">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="112" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="元件" Foreground="{DynamicResource TextMuted}" />
+                                <TextBlock Grid.Column="1" Margin="8,0,0,0" Text="版本" Foreground="{DynamicResource TextMuted}" />
+                            </Grid>
+                        </Border>
+                        <ScrollViewer Grid.Row="1" MinHeight="160" VerticalScrollBarVisibility="Auto">
+                            <StackPanel>
+                                <ItemsControl ItemsSource="{Binding modules}" Focusable="False">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate DataType="{x:Type logic:MonitorLogic+ModuleRow}">
+                                            <Border Style="{StaticResource ListRow}">
+                                                <Grid>
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="112" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <StackPanel VerticalAlignment="Center">
+                                                        <Button Style="{StaticResource Link}" Margin="-4,0,0,0" Padding="4,2" ToolTip="在黑盒子找它" Tag="{Binding name}" Click="ModuleFound">
+                                                            <TextBlock Text="{Binding name}" Style="{StaticResource Mono}" TextWrapping="Wrap" />
+                                                        </Button>
+                                                        <TextBlock Text="{Binding path}" Style="{StaticResource Mono}" Foreground="{DynamicResource TextMuted}" TextWrapping="Wrap" />
+                                                    </StackPanel>
+                                                    <TextBlock Grid.Column="1" Margin="8,0,0,0" Text="{Binding ver, Converter={StaticResource Dash}}" Style="{StaticResource Mono}" TextWrapping="Wrap" VerticalAlignment="Center" />
+                                                </Grid>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                                <TextBlock Padding="16,8" Text="沒有載入的元件" Foreground="{DynamicResource TextMuted}" Visibility="{Binding module_none, Converter={StaticResource Shown}}" />
+                            </StackPanel>
+                        </ScrollViewer>
+                    </Grid>
+
+                    <!-- 資訊：它是誰；點路徑在檔案總管開啟所在資料夾；開機自動執行可以停用、再啟用 -->
+                    <Grid Grid.Row="5" Visibility="{Binding DataContext.tab_info, RelativeSource={RelativeSource AncestorType=UserControl}, Converter={StaticResource Shown}, FallbackValue=Collapsed}">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="32" />
+                            <RowDefinition Height="*" />
+                        </Grid.RowDefinitions>
+                        <Border Grid.Row="0" Padding="16,0" BorderBrush="{DynamicResource HairLine}" BorderThickness="0,0,0,1">
+                            <Grid VerticalAlignment="Center">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="88" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="項目" Foreground="{DynamicResource TextMuted}" />
+                                <TextBlock Grid.Column="1" Margin="8,0,0,0" Text="內容" Foreground="{DynamicResource TextMuted}" />
+                            </Grid>
+                        </Border>
+                        <ScrollViewer Grid.Row="1" MinHeight="160" VerticalScrollBarVisibility="Auto">
+                            <StackPanel>
+                                <StackPanel.Resources>
+                                    <Style x:Key="InfoLabel" TargetType="TextBlock">
+                                        <Setter Property="Width" Value="88" />
+                                        <Setter Property="Margin" Value="0,0,8,0" />
+                                        <Setter Property="VerticalAlignment" Value="Center" />
+                                        <Setter Property="Foreground" Value="{DynamicResource TextMuted}" />
+                                    </Style>
+                                </StackPanel.Resources>
+                                <Border Style="{StaticResource ListRow}">
+                                    <DockPanel>
+                                        <TextBlock Style="{StaticResource InfoLabel}" Text="路徑" />
+                                        <Button Style="{StaticResource Link}" Margin="-4,0,0,0" Padding="4,2" ToolTip="在檔案總管開啟所在資料夾" Tag="{Binding path}" Click="Revealed">
+                                            <TextBlock Text="{Binding path, Converter={StaticResource Dash}}" Style="{StaticResource Mono}" TextWrapping="Wrap" />
+                                        </Button>
+                                    </DockPanel>
+                                </Border>
+                                <Border Style="{StaticResource ListRow}">
+                                    <DockPanel>
+                                        <TextBlock Style="{StaticResource InfoLabel}" Text="簽章者" />
+                                        <TextBlock Text="{Binding signer, Converter={StaticResource Dash}}" Style="{StaticResource Mono}" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                    </DockPanel>
+                                </Border>
+                                <Border Style="{StaticResource ListRow}">
+                                    <DockPanel>
+                                        <TextBlock Style="{StaticResource InfoLabel}" Text="版本" />
+                                        <TextBlock Text="{Binding version, Converter={StaticResource Dash}}" Style="{StaticResource Mono}" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                    </DockPanel>
+                                </Border>
+                                <Border Style="{StaticResource ListRow}">
+                                    <DockPanel>
+                                        <TextBlock Style="{StaticResource InfoLabel}" Text="這一次啟動" />
+                                        <TextBlock Text="{Binding started, Converter={StaticResource Dash}}" Style="{StaticResource Mono}" VerticalAlignment="Center" />
+                                    </DockPanel>
+                                </Border>
+                                <Border Style="{StaticResource ListRow}" Visibility="{Binding startup_none, Converter={StaticResource Shown}}">
+                                    <DockPanel>
+                                        <TextBlock Style="{StaticResource InfoLabel}" Text="開機自動執行" />
+                                        <TextBlock Text="—" VerticalAlignment="Center" />
+                                    </DockPanel>
+                                </Border>
+                                <ItemsControl ItemsSource="{Binding startups}" Focusable="False">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate DataType="{x:Type logic:MonitorLogic+StartupRow}">
+                                            <Border Style="{StaticResource ListRow}">
+                                                <DockPanel>
+                                                    <TextBlock DockPanel.Dock="Left" Style="{StaticResource InfoLabel}" Text="開機自動執行" />
+                                                    <StackPanel DockPanel.Dock="Right" Margin="8,0,0,0" Orientation="Horizontal" VerticalAlignment="Center">
+                                                        <TextBlock Margin="0,0,8,0" Text="要系統管理員權限" Foreground="{DynamicResource TextMuted}" VerticalAlignment="Center" Visibility="{Binding locked, Converter={StaticResource Shown}}" />
+                                                        <Button Style="{StaticResource Plain}" Content="{Binding button}" Tag="{Binding}" Click="StartupToggled" IsEnabled="{Binding locked, Converter={StaticResource Not}}" />
+                                                    </StackPanel>
+                                                    <TextBlock Text="{Binding text}" Style="{StaticResource Mono}" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                                </DockPanel>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </StackPanel>
+                        </ScrollViewer>
+                    </Grid>
+                </Grid>
+            </ScrollViewer>
+        </Grid>
+
+        <!-- 專注…：選其他軟體讓出哪些；詳細裡調優先順序、CPU 使用率上限、網路、排除項目；貼著上方往下長，比視窗高時中間那段捲 -->
+        <Grid Grid.RowSpan="4" Background="{DynamicResource Scrim}" MouseLeftButtonDown="FocusCancelled">
+            <Grid.Style>
+                <Style TargetType="Grid">
+                    <Style.Triggers>
+                        <DataTrigger Binding="{Binding dialog}" Value="{x:Null}">
+                            <Setter Property="Visibility" Value="Collapsed" />
+                        </DataTrigger>
+                    </Style.Triggers>
+                </Style>
+            </Grid.Style>
+            <Grid Margin="0,20,0,4">
+                <Border Width="560" HorizontalAlignment="Center" VerticalAlignment="Top" CornerRadius="{StaticResource RadiusMd}" BorderThickness="1"
+                        Background="{DynamicResource Surface}" BorderBrush="{DynamicResource Divider}" MouseLeftButtonDown="Kept" DataContext="{Binding dialog}">
+                    <Border.Effect>
+                        <DropShadowEffect BlurRadius="64" ShadowDepth="16" Direction="270" Opacity="0.26" />
+                    </Border.Effect>
+                    <Grid>
+                        <DockPanel>
+                            <TextBlock DockPanel.Dock="Top" Padding="16,16,48,4" FontSize="{DynamicResource Title}" LineHeight="{DynamicResource TitleLine}" FontWeight="SemiBold" TextWrapping="Wrap">
+                                <Run Text="專注 " /><Run Text="{Binding name, Mode=OneWay}" />
+                            </TextBlock>
+
+                            <!-- 取消、專注一直看得到 -->
+                            <Border DockPanel.Dock="Bottom" Padding="16,12,16,16" BorderBrush="{DynamicResource HairLine}" BorderThickness="0,1,0,0">
+                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                    <Button Style="{StaticResource Plain}" Content="取消" Click="FocusCancelled" />
+                                    <Button Style="{StaticResource Primary}" Margin="8,0,0,0" Content="專注" Click="FocusApplied" />
+                                </StackPanel>
+                            </Border>
+
+                            <!-- 填的值不合理：原因寫在按鈕上面 -->
+                            <TextBlock DockPanel.Dock="Bottom" Padding="16,0,16,8" Text="{Binding fault}" Foreground="{DynamicResource Danger}" TextWrapping="Wrap">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding fault}" Value="">
+                                                <Setter Property="Visibility" Value="Collapsed" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+
+                            <!-- 內容比視窗高時只有這一段捲 -->
+                            <ScrollViewer VerticalScrollBarVisibility="Auto">
+                                <StackPanel Margin="16,0,16,16">
+                                    <TextBlock Margin="0,0,0,16" Text="{Binding note}" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap" />
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="96" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <Grid.RowDefinitions>
+                                            <RowDefinition Height="30" />
+                                            <RowDefinition Height="30" />
+                                            <RowDefinition Height="30" />
+                                        </Grid.RowDefinitions>
+                                        <CheckBox Grid.Row="0" Style="{StaticResource Box}" Content="CPU、磁碟" IsChecked="{Binding give_cpu, Mode=OneWay}" Tag="cpu" Click="GiveChecked" />
+                                        <TextBlock Grid.Row="0" Grid.Column="1" Text="{Binding cpu_help}" ToolTip="{Binding cpu_help}" Foreground="{DynamicResource TextMuted}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                        <CheckBox Grid.Row="1" Style="{StaticResource Box}" Content="記憶體" IsChecked="{Binding give_mem, Mode=OneWay}" Tag="mem" Click="GiveChecked" />
+                                        <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding mem_help}" ToolTip="{Binding mem_help}" Foreground="{DynamicResource TextMuted}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                        <CheckBox Grid.Row="2" Style="{StaticResource Box}" Content="網路" IsChecked="{Binding give_net, Mode=OneWay}" Tag="net" Click="GiveChecked" />
+                                        <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding net_help}" ToolTip="{Binding net_help}" Foreground="{DynamicResource TextMuted}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                    </Grid>
+
+                                    <!-- 詳細：收著時跟只有三個勾選一樣 -->
+                                    <Button Margin="0,8,0,0" HorizontalAlignment="Left" Style="{StaticResource Link}" Click="DetailToggled">
+                                        <StackPanel Orientation="Horizontal" Height="24">
+                                            <ContentControl Content="{StaticResource IconChevronRight}" ContentTemplate="{StaticResource LucideIcon}" Foreground="{DynamicResource Accent}" Margin="0,0,4,0" VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5">
+                                                <ContentControl.Style>
+                                                    <Style TargetType="ContentControl">
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding detail_open}" Value="True">
+                                                                <Setter Property="RenderTransform">
+                                                                    <Setter.Value>
+                                                                        <RotateTransform Angle="90" />
+                                                                    </Setter.Value>
+                                                                </Setter>
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </ContentControl.Style>
+                                            </ContentControl>
+                                            <TextBlock Text="詳細" VerticalAlignment="Center" />
+                                        </StackPanel>
+                                    </Button>
+
+                                    <Border Margin="0,8,0,0" Padding="0,12,0,0" BorderBrush="{DynamicResource HairLine}" BorderThickness="0,1,0,0" Visibility="{Binding detail_open, Converter={StaticResource Shown}}">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="160" />
+                                                <ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
+                                            <Grid.RowDefinitions>
+                                                <RowDefinition Height="Auto" />
+                                                <RowDefinition Height="Auto" />
+                                                <RowDefinition Height="Auto" />
+                                                <RowDefinition Height="Auto" />
+                                                <RowDefinition Height="Auto" />
+                                            </Grid.RowDefinitions>
+
+                                            <!-- 專注的那一支的優先順序 -->
+                                            <TextBlock Grid.Row="0" Text="{Binding up_label}" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                            <ComboBox Grid.Row="0" Grid.Column="1" Style="{StaticResource SettingChoice}" Height="24" ItemsSource="{StaticResource UpLevels}" SelectedItem="{Binding up, Mode=OneWay}"
+                                                      AutomationProperties.Name="{Binding up_label}" Tag="up" SelectionChanged="LevelPicked" />
+
+                                            <!-- 其他軟體的優先順序：只列比專注的那一支低的階 -->
+                                            <TextBlock Grid.Row="1" Margin="0,12,0,0" Text="其他軟體的優先順序" VerticalAlignment="Center" />
+                                            <Grid Grid.Row="1" Grid.Column="1" Margin="0,12,0,0">
+                                                <ComboBox Style="{StaticResource SettingChoice}" Height="24" ItemsSource="{Binding down_levels}" SelectedItem="{Binding down, Mode=OneWay}" AutomationProperties.Name="其他軟體的優先順序"
+                                                          Tag="down" SelectionChanged="LevelPicked" Visibility="{Binding cpu_on, Converter={StaticResource Shown}}" />
+                                                <TextBlock Text="沒勾 CPU、磁碟，不調整" Style="{StaticResource Muted}" Visibility="{Binding cpu_on, Converter={StaticResource Hidden}}" />
+                                            </Grid>
+
+                                            <!-- 其他軟體的 CPU 使用率上限：空白是不限制 -->
+                                            <TextBlock Grid.Row="2" Margin="0,12,0,0" Text="其他軟體的 CPU 使用率上限" VerticalAlignment="Center" />
+                                            <Grid Grid.Row="2" Grid.Column="1" Margin="0,12,0,0">
+                                                <DockPanel Visibility="{Binding cpu_on, Converter={StaticResource Shown}}">
+                                                    <TextBlock DockPanel.Dock="Right" Width="32" Margin="8,0,0,0" Text="%" VerticalAlignment="Center" />
+                                                    <Border Style="{StaticResource SearchFrame}">
+                                                        <Grid>
+                                                            <TextBox x:Name="CapBox" Style="{StaticResource SearchBox}" FontFamily="{StaticResource MonoFont}" TextAlignment="Right" Text="{Binding cpu_cap, Mode=OneWay}"
+                                                                     AutomationProperties.Name="其他軟體的 CPU 使用率上限" Tag="cap" TextChanged="DraftTyped" />
+                                                            <TextBlock Text="不限制" Foreground="{DynamicResource TextFaint}" IsHitTestVisible="False" VerticalAlignment="Center" HorizontalAlignment="Right"
+                                                                       Visibility="{Binding Text, ElementName=CapBox, Converter={StaticResource BlankShown}}" />
+                                                        </Grid>
+                                                    </Border>
+                                                </DockPanel>
+                                                <TextBlock Text="沒勾 CPU、磁碟，不限制" Style="{StaticResource Muted}" Visibility="{Binding cpu_on, Converter={StaticResource Hidden}}" />
+                                            </Grid>
+
+                                            <!-- 其他軟體的網路：封鎖連線，或上傳頻寬上限；選上傳頻寬上限時選單與輸入框各佔一半 -->
+                                            <TextBlock Grid.Row="3" Margin="0,12,0,0" Text="其他軟體的網路" VerticalAlignment="Center" />
+                                            <Grid Grid.Row="3" Grid.Column="1" Margin="0,12,0,0">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="8" />
+                                                    <ColumnDefinition Width="*" />
+                                                </Grid.ColumnDefinitions>
+                                                <ComboBox Height="24" SelectedValuePath="Tag" SelectedValue="{Binding net_mode, Mode=OneWay}" AutomationProperties.Name="其他軟體的網路"
+                                                          Tag="net" SelectionChanged="LevelPicked" Visibility="{Binding net_on, Converter={StaticResource Shown}}">
+                                                    <ComboBox.Style>
+                                                        <Style TargetType="ComboBox" BasedOn="{StaticResource SettingChoice}">
+                                                            <Setter Property="Grid.ColumnSpan" Value="3" />
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding net_limit_on}" Value="True">
+                                                                    <Setter Property="Grid.ColumnSpan" Value="1" />
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </ComboBox.Style>
+                                                    <ComboBoxItem Content="封鎖連線" Tag="block" />
+                                                    <ComboBoxItem Content="上傳頻寬上限" Tag="limit" />
+                                                </ComboBox>
+                                                <DockPanel Grid.Column="2" Visibility="{Binding net_limit_on, Converter={StaticResource Shown}}">
+                                                    <TextBlock DockPanel.Dock="Right" Width="32" Margin="8,0,0,0" Text="MB/s" VerticalAlignment="Center" />
+                                                    <Border Style="{StaticResource SearchFrame}">
+                                                        <TextBox Style="{StaticResource SearchBox}" FontFamily="{StaticResource MonoFont}" TextAlignment="Right" Text="{Binding net_limit, Mode=OneWay}"
+                                                                 AutomationProperties.Name="上傳頻寬上限（MB/s）" Tag="limit" TextChanged="DraftTyped" />
+                                                    </Border>
+                                                </DockPanel>
+                                                <TextBlock Grid.ColumnSpan="3" Text="沒勾網路，不限制" Style="{StaticResource Muted}" Visibility="{Binding net_on, Converter={StaticResource Hidden}}" />
+                                            </Grid>
+
+                                            <!-- 排除項目：照常跑、照常連網路；一個下拉，展開時清單接在下面（不蓋住底下），最下面一列打字縮小範圍 -->
+                                            <TextBlock Grid.Row="4" Margin="0,12,0,0" Text="排除項目" VerticalAlignment="Top" LineHeight="24" LineStackingStrategy="BlockLineHeight" />
+                                            <StackPanel Grid.Row="4" Grid.Column="1" Margin="0,12,0,0">
+                                                <Button Height="24" Padding="8,0,4,0" Cursor="Hand" HorizontalContentAlignment="Stretch" AutomationProperties.Name="排除項目" Click="FreeToggled">
+                                                    <Button.Template>
+                                                        <ControlTemplate TargetType="Button">
+                                                            <Border x:Name="frame" CornerRadius="{StaticResource RadiusSm}" BorderThickness="1" Background="{DynamicResource Surface}" BorderBrush="{DynamicResource HairLine}" Padding="{TemplateBinding Padding}">
+                                                                <ContentPresenter VerticalAlignment="Center" />
+                                                            </Border>
+                                                            <ControlTemplate.Triggers>
+                                                                <DataTrigger Binding="{Binding adding}" Value="True">
+                                                                    <Setter TargetName="frame" Property="BorderBrush" Value="{DynamicResource Accent}" />
+                                                                </DataTrigger>
+                                                            </ControlTemplate.Triggers>
+                                                        </ControlTemplate>
+                                                    </Button.Template>
+                                                    <DockPanel>
+                                                        <ContentControl DockPanel.Dock="Right" Margin="8,0,0,0" Content="{StaticResource IconChevronDown}" ContentTemplate="{StaticResource LucideIcon}" Foreground="{DynamicResource TextMuted}" VerticalAlignment="Center" />
+                                                        <TextBlock Text="{Binding free_text}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                                    </DockPanel>
+                                                </Button>
+                                                <Border Margin="0,4,0,0" CornerRadius="{StaticResource RadiusMd}" BorderThickness="1" Background="{DynamicResource Surface}" BorderBrush="{DynamicResource Divider}"
+                                                        Visibility="{Binding adding, Converter={StaticResource Shown}}" IsVisibleChanged="FreeShown">
+                                                    <Border.Effect>
+                                                        <DropShadowEffect BlurRadius="24" ShadowDepth="8" Direction="270" Opacity="0.18" />
+                                                    </Border.Effect>
+                                                    <DockPanel>
+                                                        <Border DockPanel.Dock="Bottom" Height="36" Padding="12,0" BorderBrush="{DynamicResource HairLine}" BorderThickness="0,1,0,0">
+                                                            <DockPanel>
+                                                                <ContentControl DockPanel.Dock="Left" Content="{StaticResource IconSearch}" ContentTemplate="{StaticResource LucideIcon}" Foreground="{DynamicResource TextFaint}" Margin="0,0,8,0" VerticalAlignment="Center" />
+                                                                <Grid>
+                                                                    <TextBox x:Name="FreeSearch" Style="{StaticResource SearchBox}" Text="{Binding add_query, Mode=OneWay}" AutomationProperties.Name="找軟體" Tag="query" TextChanged="DraftTyped" />
+                                                                    <TextBlock Text="輸入軟體名稱、檔名或路徑…" Foreground="{DynamicResource TextFaint}" IsHitTestVisible="False" VerticalAlignment="Center"
+                                                                               Visibility="{Binding Text, ElementName=FreeSearch, Converter={StaticResource BlankShown}}" />
+                                                                </Grid>
+                                                            </DockPanel>
+                                                        </Border>
+                                                        <ScrollViewer Height="240" Padding="4" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                                                            <StackPanel>
+                                                                <ItemsControl ItemsSource="{Binding adds}" Focusable="False">
+                                                                    <ItemsControl.ItemTemplate>
+                                                                        <DataTemplate DataType="{x:Type logic:MonitorLogic+ExcludeRow}">
+                                                                            <CheckBox MinHeight="32" Padding="8,6" Style="{StaticResource FreeRow}" IsChecked="{Binding on, Mode=OneWay}" Tag="{Binding key}" Click="FreePicked">
+                                                                                <StackPanel>
+                                                                                    <TextBlock Text="{Binding name}" TextWrapping="Wrap" />
+                                                                                    <TextBlock Text="{Binding path}" Foreground="{DynamicResource TextFaint}" TextWrapping="Wrap" />
+                                                                                </StackPanel>
+                                                                            </CheckBox>
+                                                                        </DataTemplate>
+                                                                    </ItemsControl.ItemTemplate>
+                                                                </ItemsControl>
+                                                                <TextBlock Height="32" Padding="8,0" Text="{Binding add_more_text}" Foreground="{DynamicResource TextMuted}" LineHeight="32" LineStackingStrategy="BlockLineHeight"
+                                                                           Visibility="{Binding add_more, Converter={StaticResource Shown}}" />
+                                                                <ItemsControl ItemsSource="{Binding add_why}" Focusable="False">
+                                                                    <ItemsControl.ItemTemplate>
+                                                                        <DataTemplate>
+                                                                            <TextBlock MinHeight="32" Padding="30,6,8,6" Text="{Binding}" Foreground="{DynamicResource TextMuted}" TextWrapping="Wrap" />
+                                                                        </DataTemplate>
+                                                                    </ItemsControl.ItemTemplate>
+                                                                </ItemsControl>
+                                                                <TextBlock Height="32" Padding="8,0" Text="沒有符合的軟體" Foreground="{DynamicResource TextMuted}" LineHeight="32" LineStackingStrategy="BlockLineHeight"
+                                                                           Visibility="{Binding add_none, Converter={StaticResource Shown}}" />
+                                                            </StackPanel>
+                                                        </ScrollViewer>
+                                                    </DockPanel>
+                                                </Border>
+                                            </StackPanel>
+                                        </Grid>
+                                    </Border>
+                                </StackPanel>
+                            </ScrollViewer>
+                        </DockPanel>
+                        <Button Style="{StaticResource Glyph}" Width="24" Height="24" Margin="0,16,16,0" HorizontalAlignment="Right" VerticalAlignment="Top" ToolTip="關閉" AutomationProperties.Name="關閉"
+                                Content="{StaticResource IconX}" ContentTemplate="{StaticResource LucideIcon}" Click="FocusCancelled" />
+                    </Grid>
+                </Border>
+            </Grid>
+        </Grid>
+    </Grid>
+</UserControl>

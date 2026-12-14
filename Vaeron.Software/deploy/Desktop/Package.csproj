@@ -1,0 +1,44 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    打包：在工作區根目錄 dotnet run（第一個參數是產品名稱，例：HelixStudio；第二個參數是工具，指名就只打那一支工具的套件），完整命令見 README.md。
+    Visual Studio 裡把它設成啟始專案，在啟動設定檔挑產品。
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>HelixStudio.Package</RootNamespace>
+    <AssemblyName>Package</AssemblyName>
+    <!-- 打包工具的版本只寫在這裡：環境準備把這兩個套件收進離線倉庫，發佈從那裡解開來用 -->
+    <ObfuscarVersion>2.2.50</ObfuscarVersion>
+    <InnoSetupVersion>6.7.3</InnoSetupVersion>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageDownload Include="obfuscar.globaltool" Version="[$(ObfuscarVersion)]" />
+    <PackageDownload Include="Tools.InnoSetup" Version="[$(InnoSetupVersion)]" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 工具套件用同一支程式簽 -->
+    <ProjectReference Include="..\..\tools\Licensing\Licensing.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 放東西的位置照 Directory.Build.props；打包途中的暫存放在這支程式自己的中間檔資料夾，交出去的放 out\release -->
+    <AssemblyMetadata Include="WorkspaceRoot" Value="$(HelixRoot)" />
+    <AssemblyMetadata Include="DeployFolder" Value="$(MSBuildProjectDirectory)" />
+    <AssemblyMetadata Include="DatabaseFolder" Value="$(HelixRoot)database\PostgreSQL" />
+    <AssemblyMetadata Include="ReleaseFolder" Value="$(HelixRoot)out\release" />
+    <AssemblyMetadata Include="WorkFolder" Value="$(BaseIntermediateOutputPath)" />
+    <AssemblyMetadata Include="VendorFolder" Value="$(VendorFolder)" />
+    <AssemblyMetadata Include="VendorList" Value="$(VendorList)" />
+    <AssemblyMetadata Include="DevKeyFolder" Value="$(DevKeyFolder)" />
+    <AssemblyMetadata Include="KeyFolder" Value="$(KeyFolder)" />
+    <AssemblyMetadata Include="Obfuscar" Value="$(ObfuscarVersion)" />
+    <AssemblyMetadata Include="InnoSetup" Value="$(InnoSetupVersion)" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,147 @@
+﻿<UserControl x:Class="HelixStudio.Views.PalettePanel"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:logic="clr-namespace:HelixStudio.Logic"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             mc:Ignorable="d" d:DataContext="{d:DesignInstance Type=logic:CatalogLogic+PaletteView}"
+             FontFamily="{StaticResource UiFont}" FontSize="{DynamicResource Text}"
+             Foreground="{DynamicResource TextPrimary}" DataContext="{x:Null}">
+
+    <!-- 指令面板：遮罩蓋住整個視窗，點外面關掉；面板貼在內容區頂端下面 -->
+    <Grid Background="{DynamicResource Scrim}" MouseLeftButtonDown="Dismiss">
+        <Grid Width="600" HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,80,0,64">
+            <Border CornerRadius="{StaticResource RadiusMd}" Background="{DynamicResource Surface}" IsHitTestVisible="False">
+                <Border.Effect>
+                    <DropShadowEffect BlurRadius="64" ShadowDepth="16" Direction="270" Opacity="0.24" />
+                </Border.Effect>
+            </Border>
+            <Border CornerRadius="{StaticResource RadiusMd}" Background="{DynamicResource Surface}" BorderBrush="{DynamicResource Divider}" BorderThickness="1">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="48" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+
+                    <!-- 搜尋：圖示、框、Esc -->
+                    <Border Grid.Row="0" Padding="16,0" BorderBrush="{DynamicResource HairLine}" BorderThickness="0,0,0,1">
+                        <Grid VerticalAlignment="Center">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <ContentControl Grid.Column="0" Content="{StaticResource IconSearch}" ContentTemplate="{StaticResource LucideIcon16}"
+                                            Foreground="{DynamicResource TextFaint}" VerticalAlignment="Center" />
+                            <TextBox x:Name="Query" Grid.Column="1" Margin="12,0" Style="{StaticResource SearchBox}" MaxLength="100" Text="{Binding word, Mode=OneWay}"
+                                     AutomationProperties.Name="搜尋工具名稱、維護團隊、用途或動作" TextChanged="Find" PreviewKeyDown="Keys" />
+                            <TextBlock Grid.Column="1" Margin="12,0" Text="搜尋工具名稱、維護團隊、用途或動作…" Foreground="{DynamicResource TextFaint}"
+                                       VerticalAlignment="Center" IsHitTestVisible="False">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Visibility" Value="Collapsed" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding Text, ElementName=Query}" Value="">
+                                                <Setter Property="Visibility" Value="Visible" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                            <Border Grid.Column="2" Height="20" Padding="8,0" BorderBrush="{DynamicResource HairLine}" BorderThickness="1" CornerRadius="{StaticResource RadiusSm}">
+                                <TextBlock Text="Esc" Style="{StaticResource Mono}" Foreground="{DynamicResource TextFaint}" VerticalAlignment="Center" />
+                            </Border>
+                        </Grid>
+                    </Border>
+
+                    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="8">
+                        <StackPanel>
+                            <!-- 一組一組：組名、它的每一列，組與組之間留 4；先後照查詢排好的；上下鍵停著的那一列淡灰底 -->
+                            <ItemsControl ItemsSource="{Binding groups}" Focusable="False">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <StackPanel Margin="0,0,0,4">
+                                            <TextBlock x:Name="group" Padding="8,8,8,4" LineHeight="{DynamicResource TextLine}" Foreground="{DynamicResource TextFaint}" />
+                                            <ItemsControl ItemsSource="{Binding items}" Focusable="False">
+                                                <ItemsControl.ItemTemplate>
+                                                    <DataTemplate>
+                                                        <!-- 一列：圖示、名稱（命中的字標色）與第二行、工具那幾列有「開啟」 -->
+                                                        <Button Style="{StaticResource PaletteRow}" Click="Pick" AutomationProperties.Name="{Binding label}">
+                                                            <Button.Template>
+                                                                <ControlTemplate TargetType="Button">
+                                                                    <Border x:Name="back" CornerRadius="{StaticResource RadiusSm}" Background="Transparent" Padding="8">
+                                                                        <ContentPresenter />
+                                                                    </Border>
+                                                                    <ControlTemplate.Triggers>
+                                                                        <DataTrigger Binding="{Binding lit}" Value="True">
+                                                                            <Setter TargetName="back" Property="Background" Value="{DynamicResource HoverBack}" />
+                                                                        </DataTrigger>
+                                                                    </ControlTemplate.Triggers>
+                                                                </ControlTemplate>
+                                                            </Button.Template>
+                                                            <Grid>
+                                                                <Grid.ColumnDefinitions>
+                                                                    <ColumnDefinition Width="Auto" />
+                                                                    <ColumnDefinition Width="*" />
+                                                                    <ColumnDefinition Width="Auto" />
+                                                                </Grid.ColumnDefinitions>
+                                                                <Border Width="24" Height="24" CornerRadius="{StaticResource RadiusSm}" Background="{DynamicResource WindowBack}" Margin="0,0,12,0">
+                                                                    <ContentControl Tag="{Binding icon}" Style="{StaticResource NamedIcon}" ContentTemplate="{StaticResource LucideIcon16}"
+                                                                                    Foreground="{DynamicResource TextSecondary}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                                </Border>
+                                                                <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                                                    <TextBlock TextTrimming="CharacterEllipsis" LineHeight="{DynamicResource TextLine}">
+                                                                        <Run Text="{Binding pre, Mode=OneWay}" /><Run Text="{Binding hit, Mode=OneWay}" Foreground="{DynamicResource Accent}" FontWeight="SemiBold" /><Run Text="{Binding post, Mode=OneWay}" />
+                                                                    </TextBlock>
+                                                                    <TextBlock Text="{Binding hint}" Foreground="{DynamicResource TextMuted}" TextTrimming="CharacterEllipsis" LineHeight="{DynamicResource TextLine}" />
+                                                                </StackPanel>
+                                                                <Border x:Name="tag" Grid.Column="2" Height="20" Padding="8,0" BorderBrush="{DynamicResource HairLine}" BorderThickness="1"
+                                                                        CornerRadius="{StaticResource RadiusSm}" VerticalAlignment="Center">
+                                                                    <TextBlock Text="開啟" Foreground="{DynamicResource TextMuted}" VerticalAlignment="Center" />
+                                                                </Border>
+                                                            </Grid>
+                                                        </Button>
+                                                        <DataTemplate.Triggers>
+                                                            <DataTrigger Binding="{Binding group_key}" Value="action">
+                                                                <Setter TargetName="tag" Property="Visibility" Value="Collapsed" />
+                                                            </DataTrigger>
+                                                        </DataTemplate.Triggers>
+                                                    </DataTemplate>
+                                                </ItemsControl.ItemTemplate>
+                                            </ItemsControl>
+                                        </StackPanel>
+                                        <DataTemplate.Triggers>
+                                            <DataTrigger Binding="{Binding group_key}" Value="recent">
+                                                <Setter TargetName="group" Property="Text" Value="最近使用" />
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding group_key}" Value="action">
+                                                <Setter TargetName="group" Property="Text" Value="動作" />
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding group_key}" Value="tool">
+                                                <Setter TargetName="group" Property="Text" Value="工具" />
+                                            </DataTrigger>
+                                        </DataTemplate.Triggers>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+
+                            <!-- 一列都沒有 -->
+                            <ItemsControl ItemsSource="{Binding empties}" Focusable="False">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <StackPanel Margin="8,16" HorizontalAlignment="Left">
+                                            <TextBlock Text="找不到符合的工具" FontWeight="SemiBold" Margin="0,0,0,4" TextWrapping="Wrap" />
+                                            <TextBlock LineHeight="{DynamicResource TextLine}" Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap">
+                                                <Run Text="名稱、維護團隊、用途都沒有「" /><Run Text="{Binding Mode=OneWay}" /><Run Text="」。" />
+                                            </TextBlock>
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                    </ScrollViewer>
+                </Grid>
+            </Border>
+        </Grid>
+    </Grid>
+</UserControl>

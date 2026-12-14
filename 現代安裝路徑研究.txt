@@ -1,0 +1,79 @@
+
+PS D:\Workplace> $env:FCC_INSTALL_VERSION = '6.19.72'; & ([scriptblock]::Create((irm 'https://raw.githubusercontent.com/Alishahryar1/free-claude-code/v6.19.72/scripts/install.ps1'))) -RtkHeadroom
+
+==> Checking for running Free Claude Code processes
+
+==> Choosing coding agents
+Claude Code already installed; will verify.
+Install Codex for fcc-codex? [y/N]: y
+Install Pi for fcc-pi? [y/N]: y
+
+
+                                                                                                   ██████                                                                                           ██  ██                                                                                           ████  ██                                                                         ██    ██                                                                                                                                                                                                        
+
+
+  Pi Installer
+  There are many coding agents, but this one is mine.
+
+Installation:
+
+  Pi will install to C:\Users\hiaco\.pi\agent\bin\pi.cmd
+
+Choose an action:
+
+  y    Install Pi (default)
+  n    Do nothing
+
+
+Will install Pi.
+This will take a while. We're sorry.
+
+  ok install complete
+
+Pi was installed successfully.
+
+Update Pi later with: pi update
+
+Pi was installed, but your shell is not using that install yet.
+Add C:\Users\hiaco\.pi\agent\bin to your user PATH now? [Y/n]: y
+Added C:\Users\hiaco\.pi\agent\bin to your user PATH.
+Restart your shell, then run: pi
+                                                                                                 If pi is not found in the terminal that launched this installer,                                 restart it or update PATH there now:                                                                                                                                                                $env:PATH = "C:\Users\hiaco\.pi\agent\bin;$env:PATH"                                           Pi was not installed; continuing without it.                                                                                                                                                      [5/19] Ensuring OpenCode is installed                                                            + irm https://opencode.ai/files/bin/2.4.5/opencode-windows-x64-baseline.zip -OutFile C:\Users\hiaco\AppData\Local\Temp\fcc-opencode-52c89e7dbb994f0c82760d02c9291c44\opencode-windows-x64-baseline.zip
+Verified OpenCode 2.4.5 at 'C:\Users\hiaco\.opencode\bin\opencode.exe'.
+
+[6/19] Ensuring Cline CLI is installed
++ 'C:\Program Files\nodejs\npm.cmd' install -g cline
+npm warn deprecated node-domexception@1.0.0: Use your platform's native DOMException instead     
+npm warn deprecated @opentelemetry/sdk-trace-base@2.6.1: Use @opentelemetry/sdk-trace package    
+npm warn deprecated @opentelemetry/sdk-trace-base@2.6.1: Use @opentelemetry/sdk-trace package    
+
+added 310 packages in 2m
+
+50 packages are looking for funding
+  run `npm fund` for details
+npm warn allow-scripts 2 packages have install scripts not yet covered by allowScripts:
+npm warn allow-scripts   cline@3.0.76 (postinstall: node ./postinstall.mjs || true)
+npm warn allow-scripts   protobufjs@7.6.6 (postinstall: node scripts/postinstall)
+npm warn allow-scripts
+npm warn allow-scripts Run `npm approve-scripts --allow-scripts-pending` to review, or `npm approve-scripts <pkg>` to allow.
++ C:\Users\hiaco\AppData\Roaming\npm\cline.cmd --version
+3.0.76
+
+[7/19] Ensuring Hermes Agent is installed
++ C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -Command 'try { $fccInstallerText = irm https://hermes-agent.nousresearch.com/install.ps1 -ErrorAction Stop; if ([string]::IsNullOrWhiteSpace($fccInstallerText)) { throw ''The downloaded Hermes Agent installer was empty.'' }; $fccInstaller = [scriptblock]::Create($fccInstallerText) } catch { [Console]::Error.WriteLine($_); exit 1 }; & $fccInstaller -NonInteractive; exit $LASTEXITCODE'
+
++---------------------------------------------------------+
+|             * Hermes Agent Installer                    |
++---------------------------------------------------------+
+|  An open source AI agent by Nous Research.              |
++---------------------------------------------------------+
+
+-> installing git 2.56.1+1 (win32-x64)
+[OK] prerequisites ok (git)
+-> Installing the latest stable release (v0.23.6); -Channel main follows every commit
+[OK] Hermes Agent cloned
+-> downloading uv 0.13.5 (win32-x64)
+[OK] bootstrap Python ready; PM prepares the dependency environment
+[OK] dependencies installed
+[OK] config prepared in C:\Users\hiaco\AppData\Local\hermes
+  Building the hermes command and apps: ??Preparing Node dependencies??

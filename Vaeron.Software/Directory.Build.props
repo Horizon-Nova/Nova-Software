@@ -1,0 +1,24 @@
+<Project>
+
+  <!--
+    每一支程式編譯出來、在本機跑的檔放 out\compile\<程式>\<模式>\<目標框架>\，中間檔放 out\compile\<程式>\obj\，不放在 src\、tools\、deploy\ 底下。
+    程式跑起來產生的放 out\run\<種類>\；這幾個位置只寫在這裡，要用的程式由專案檔把值寫進組件。
+  -->
+  <PropertyGroup>
+    <HelixRoot>$(MSBuildThisFileDirectory)</HelixRoot>
+    <!-- WPF 編 XAML 時另建一個暫時的專案（名稱是 <程式>_xxx_wpftmp），它的輸出跟著原本那支程式放 -->
+    <HelixProgram>$(MSBuildProjectName)</HelixProgram>
+    <HelixProgram Condition="'$(_TargetAssemblyProjectName)' != ''">$(_TargetAssemblyProjectName)</HelixProgram>
+    <BaseOutputPath>$(HelixRoot)out\compile\$(HelixProgram)\</BaseOutputPath>
+    <BaseIntermediateOutputPath>$(HelixRoot)out\compile\$(HelixProgram)\obj\</BaseIntermediateOutputPath>
+
+    <!-- Setup 下載的外部檔案（PostgreSQL、VC++）與 NuGet 離線套件；清單是 VendorList -->
+    <VendorFolder>$(HelixRoot)out\run\vendor\</VendorFolder>
+    <VendorList>$(HelixRoot)tools\Setup\vendor.json</VendorList>
+    <!-- Setup 產生的開發用簽章金鑰：Debug 版的平台嵌進它的公鑰 -->
+    <DevKeyFolder>$(HelixRoot)out\run\signing\</DevKeyFolder>
+    <!-- 正式私鑰：專案外，一個產品一個資料夾（<KeyFolder><產品>\<私鑰名稱>.pem），不進版控；換位置只改這一行 -->
+    <KeyFolder>$([System.IO.Path]::GetFullPath('$(HelixRoot)..\keys\'))</KeyFolder>
+  </PropertyGroup>
+
+</Project>

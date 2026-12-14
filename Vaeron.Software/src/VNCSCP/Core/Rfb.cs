@@ -1,0 +1,742 @@
+﻿using System.Globalization;
+using System.IO;
+using System.Net.Sockets;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+
+namespace VNCSCP.Core;
+
+/// <summary>跟機台上的 UltraVNC 講話：登入、建資料夾、一個一個送檔；不開檢視器、沒有視窗</summary>
+/// <remarks>協定依據：data\VNCSCP 的實測、舊版 VNCSCP 的 RfbHandshake、RfbFileTransferClient（舊版已刪，git 的 b76deee 還有），與 UltraVNC 原始碼（github.com/ultravnc/UltraVNC 的 winvnc\winvnc\vncclient.cpp、vncviewer\FileTransfer.cpp）：檔案傳輸的每一步照 UltraVNC Viewer 對機台報的那一版怎麼做。
+/// 出錯就擲出 <see cref="Fault"/>：只帶事實（怎麼結束、停在哪一步、系統或機台給的原文、出事的資料夾或檔案），給人看的句子由 vncscp.vncscp_note 照它寫；按了取消就以取消結束，不換成 Fault。
+/// 不用計時器：連不上等 Windows 回報連線失敗才結束；連上之後每一步的逾時是這條連線本身的收送逾時（<see cref="Wait"/>）。
+/// 按了取消就關掉這條連線，卡在那一步的收送跟著停下，以取消往上走。收送在背景的執行緒上等，回報（reached、sent）回到呼叫的那一方的執行緒。</remarks>
+public static class Rfb
+{
+    /// <summary>在一條還沒連上的連線上連到機台、用 VNC 密碼登入，記下花了幾毫秒；沒登入成功就擲出 Fault</summary>
+    /// <remarks>連線由呼叫的那一方用 using 拿著，成功、失敗、取消都由它關掉。</remarks>
+    /// <param name="session">還沒連上的連線</param>
+    /// <param name="ip">機台 IP</param>
+    /// <param name="port">UltraVNC 的 Port</param>
+    /// <param name="password">VNC 密碼</param>
+    /// <param name="reached">每走完一步叫一次：連上、版本、驗證方式、送出密碼、登入結果</param>
+    /// <param name="token">取消</param>
+    public static async Task Login(Session session, string ip, int port, string password, Action reached, CancellationToken token)
+    {
+        var started = DateTime.UtcNow;
+        using var hook = token.Register(session.Dispose);
+
+        // 連上：等 Windows 回報；逾時是 unreachable，其他系統給的原因是 refused（帶原文）；按了取消就照取消往上走
+        try
+        {
+            await Task.Run(() => session.Client.Connect(ip, port));
+        }
+        catch (Exception) when (token.IsCancellationRequested)
+        {
+            throw new OperationCanceledException(token);
+        }
+        catch (SocketException error) when (error.SocketErrorCode == SocketError.TimedOut)
+        {
+            throw new Fault("unreachable", null, null, Said(error));
+        }
+        catch (SocketException error)
+        {
+            throw new Fault("refused", null, error.Message, Said(error));
+        }
+
+        // 連上之後每一步最多等多久：這條連線自己的收送逾時
+        session.Client.ReceiveTimeout = (int)Wait.TotalMilliseconds;
+        session.Client.SendTimeout = (int)Wait.TotalMilliseconds;
+        session.Open();
+        reached();
+
+        // 版本橫幅：照伺服器的版本回一樣的
+        var banner = await Read(session, 12, token, "version", null);
+        await Write(session, banner, token);
+        var text = Encoding.ASCII.GetString(banner);
+        var minor = int.TryParse(text.Length >= 11 ? text.Substring(8, 3) : "3", NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) ? parsed : 3;
+        reached();
+
+        // 驗證方式：3.7 以後是一串讓用戶端挑，3.3 是伺服器直接指定；拒絕時帶伺服器給的原因原文
+        if (minor >= 7)
+        {
+            var count = (await Read(session, 1, token, "auth", null))[0];
+            if (count == 0) throw await Rejected(session, token);
+            var offered = await Read(session, count, token, "auth", null);
+            if (!offered.Contains(VncAuthentication)) throw new Fault("no-vnc-auth", null, string.Join(",", offered));
+            await Write(session, [VncAuthentication], token);
+        }
+        else
+        {
+            var type = Number(await Read(session, 4, token, "auth", null));
+            if (type == 0) throw await Rejected(session, token);
+            if (type != VncAuthentication) throw new Fault("no-vnc-auth", null, $"{type}");
+        }
+
+        reached();
+
+        // 挑戰與回應：密碼截成 8 個字元做 DES 金鑰
+        var challenge = await Read(session, 16, token, "challenge", null);
+        await Write(session, Respond(challenge, password), token);
+        reached();
+
+        var result = Number(await Read(session, 4, token, "result", null));
+        // 登入不成：照原文記下機台回的登入結果，3.8 以後還附一段原因
+        if (result != 0) throw new Fault("password", null, null, $"SecurityResult {result}" + (minor >= 8 ? $"：{await Reason(session, token)}" : string.Empty));
+
+        session.ConnectedMs = (int)(DateTime.UtcNow - started).TotalMilliseconds;
+        reached();
+    }
+
+    /// <summary>在登入好的連線上打開檔案傳輸：開工作階段、要權限、照機台報的檔案傳輸版本定下路徑與檔名的編碼；之後的送檔、列資料夾、建資料夾都在這條連線上</summary>
+    /// <param name="session">登入好的連線</param>
+    /// <param name="token">取消</param>
+    public static async Task Open(Session session, CancellationToken token)
+    {
+        using var hook = token.Register(session.Dispose);
+
+        // 開工作階段：ClientInit 共用畫面、讀 ServerInit；編碼只要 Raw，再跟 UltraVNC Viewer 一樣要 FTProtocolVersion，機台就會報它的檔案傳輸版本
+        await Write(session, [1], token);
+        var init = await Read(session, 24, token, "session", null);
+        session.BytesPerPixel = Math.Max(1, init[4] / 8);
+        await Skip(session, Math.Min(Number(init.AsSpan(20, 4).ToArray()), 4096), token, "session", null);
+        await Write(session, [2, 0, 0, 2, .. Big(RawEncoding), .. Big(FTProtocolVersionEncoding)], token);
+
+        // 機台送來的訊息：另一條執行緒一直收，收到多少拿多少，湊成一則才看；送檔的這一邊只管送。
+        // 兩邊要同時走：機台會沒要也送來整個畫面（1920×1080 約 8 MB），它送畫面時不收檔，我們送檔時不收畫面的話就互相等到逾時
+        // （2026-11-16 VM：送 200 個檔時等了 10 秒、送 40 MB 時「機台等了 10 秒還沒收下」）。收的那一邊不設逾時（機台本來就常常一陣子不說話），等回覆時各自等 10 秒
+        session.Client.ReceiveTimeout = 0;
+        session.Inbox = new Inbox { BytesPerPixel = session.BytesPerPixel };
+        Listen(session, session.Inbox);
+
+        // 打開檔案傳輸：跟 UltraVNC Viewer 一樣先要權限（AbortFileTransfer 帶檔案傳輸版本），等它回 FileTransferAccess；size 是 1 才開放。
+        // 不能用 FileTransferRequest：那是「從機台下載一個檔」，名字空著送過去，機台那一端會進到下載的狀態，之後收大檔時 WinVNC.exe 當掉
+        // （2026-11-16 VM：UltraVNC 1.8.3 與 1.2.4 都是 0xc0000005，40 MB 送到 1～10 MB 就斷；改成要權限之後 40 MB 完整收到）
+        // 機台的檔案傳輸版本比權限先到：UltraVNC 收了 SetEncodings，在讀下一則（這一則要權限）之前就送出 FileTransferProtocolVersion（winvnc 的 vncclient.cpp，need_ft_version_msg）；不報版本的舊機台當成 2
+        await Write(session, Compose(AbortFileTransfer, FileTransferVersion, 0, null), token);
+        var version = 2;
+        var access = await Until(session, session.Inbox, message => message.ContentType is FileTransferAccess or FileTransferProtocolVersion, token, "session", null);
+
+        while (access.ContentType == FileTransferProtocolVersion)
+        {
+            version = access.ContentParam;
+            access = await Until(session, session.Inbox, message => message.ContentType is FileTransferAccess or FileTransferProtocolVersion, token, "session", null);
+        }
+
+        if (access.Size != 1) throw new Fault("refused-file", "session", "檔案傳輸（UltraVNC 的設定沒有開放）", $"FileTransferAccess {access.Size}");
+
+        // 路徑與檔名的編碼照機台報的版本，跟 UltraVNC Viewer 一樣（vncviewer 的 FileTransfer.cpp，m_fServerSupportsUnicode）：
+        // 4 以後（UltraVNC 1.7.1.9 起）機台用 UTF-8 解；之前的機台用它自己的系統字碼頁解（CreateFileA），Viewer 送的是自己的系統字碼頁（CP_ACP）
+        session.Version = version;
+        session.Names = version >= Utf8Version ? Utf8 : CodePagesEncodingProvider.Instance.GetEncoding((int)GetACP()) ?? Encoding.GetEncoding((int)GetACP());
+
+        // 版本 3 以後跟 Viewer 一樣說「檔案傳輸開著」：這段期間機台一直用登入桌面的使用者身分寫檔
+        if (version >= SessionVersion) await Write(session, Compose(FileTransferSessionStart, 0, 0, null), token);
+    }
+
+    /// <summary>在打開了檔案傳輸的連線上，把一批檔送到遠端資料夾；子資料夾先建，再一個一個送；每送一塊回報累計送了多少位元組，每個檔結束回報它的結果</summary>
+    /// <remarks>機台建不出的檔（FileAcceptHeader 回 -1）跳過，其他照送，全部試過之後以 cannot-create 結束（帶第一個建不出的檔與機台回的檔名）；
+    /// 送到一半斷線、取消照原樣往上走，送到一半的那個檔不回報（呼叫的那一方照累計位元組算它送了多少）。</remarks>
+    /// <param name="session">打開了檔案傳輸的連線</param>
+    /// <param name="files">要送的檔：本機完整路徑與它在遠端資料夾底下的相對路徑</param>
+    /// <param name="remote">遠端資料夾</param>
+    /// <param name="sent">每送一塊就回報一次累計位元組</param>
+    /// <param name="put">每個檔結束回報一次：相對路徑、送到的位元組、ok 或 cannot-create、機台回的檔名（建不出時）</param>
+    /// <param name="token">取消</param>
+    public static async Task Send(Session session, IReadOnlyList<(string Local, string Relative)> files, string remote, Action<long> sent, Action<Put> put, CancellationToken token)
+    {
+        using var hook = token.Register(session.Dispose);
+        var inbox = session.Inbox!;
+        var names = session.Names;
+        var root = remote.TrimEnd('\\', '/') + "\\";
+        var total = 0L;
+        Put? first = null;
+
+        // 遠端資料夾本身與每一層子資料夾：從淺到深各建一次；已經有的伺服器回失敗，不影響
+        var folders = new[] { root.TrimEnd('\\') }
+            .Concat(files.Select(one => System.IO.Path.GetDirectoryName(root + one.Relative) ?? string.Empty))
+            .Where(one => one.Length > 0)
+            .SelectMany(one => Enumerable.Range(2, Math.Max(0, one.Split('\\').Length - 1)).Select(depth => string.Join("\\", one.Split('\\').Take(depth))))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(one => one.Count(c => c == '\\'))
+            .ToList();
+
+        foreach (var folder in folders)
+        {
+            await Write(session, Compose(Command, DirCreate, 0, names.GetBytes(folder + "\0")), token);
+            await Until(session, inbox, message => message.ContentType == CommandReturn, token, "mkdir", folder);
+        }
+
+        // 一個一個送：提出、等接受、分塊送、結束標記；建不出的跳過
+        foreach (var (local, relative) in files)
+        {
+            var info = new FileInfo(local);
+            var stamp = info.LastWriteTime.ToString("MM/dd/yyyy HH:mm", CultureInfo.InvariantCulture);
+            var offer = Compose(FileTransferOffer, 0, (uint)info.Length, names.GetBytes($"{root + relative},{stamp}"))
+                .Concat(Big((uint)(info.Length >> 32)))
+                .ToArray();
+
+            await Write(session, offer, token);
+
+            // 機台回接受與它要建的檔名（暫存名稱 !UVNCPFT-…），建不出時大小是 -1
+            var reply = await Until(session, inbox, message => message.ContentType is FileAcceptHeader or FileTransferRequest, token, "offer", root + relative);
+            if (reply.ContentType != FileAcceptHeader) throw new Fault("refused-file", "offer", root + relative, $"FileTransferRequest {reply.ContentParam}");
+
+            if (reply.Size == CannotCreate)
+            {
+                var echo = names.GetString(reply.Data).TrimEnd('\0');
+                var skipped = new Put(relative, info.Length, 0, "cannot-create", echo, root + relative);
+                first ??= skipped;
+                put(skipped);
+                continue;
+            }
+
+            await using var file = new FileStream(local, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, Block, true);
+            var buffer = new byte[Block];
+            int count;
+
+            while ((count = await file.ReadAsync(buffer, token)) > 0)
+            {
+                await Write(session, Compose(FilePacket, 0, 0, buffer.AsSpan(0, count).ToArray()), token);
+                total += count;
+                sent(total);
+
+                // 機台在收的途中送來的：要中止就停；連線斷了就照斷了結束；其他的不用看
+                Check(inbox, null, token, "send", root + relative);
+            }
+
+            await Write(session, Compose(EndOfFile, 0, 0, null), token);
+            put(new Put(relative, info.Length, info.Length, "ok", null, root + relative));
+        }
+
+        // 送完：跟 Viewer 關掉檔案傳輸時一樣說一聲；有檔建不出就以建不出結束
+        if (session.Version >= SessionVersion) await Write(session, Compose(FileTransferSessionEnd, 0, 0, null), token);
+        if (first is not null) throw new Fault("cannot-create", "offer", first.Remote, first.Reply);
+    }
+
+    /// <summary>在打開了檔案傳輸的連線上列出一個資料夾（空字串是磁碟清單）：每一項的名稱、是不是資料夾、大小、修改時間；列不出以 list 結束（帶機台回的代碼）</summary>
+    /// <remarks>跟 UltraVNC Viewer 一樣：磁碟清單是 rfbRDrivesList；資料夾是 rfbRDirContent，機台報的檔案傳輸版本 4 以後多要 Unicode（rfbRDirContentUnicode，每一項是 WIN32_FIND_DATAW，名稱 UTF-16），
+    /// 之前是 WIN32_FIND_DATA（名稱是機台的系統字碼頁）。機台先回那個資料夾的完整路徑，接著一項一則，最後一則內容是空的；讀不到時第一則就是空的（舊版 rfbADirectory，新版 rfbADirInaccessible）。</remarks>
+    /// <param name="session">打開了檔案傳輸的連線</param>
+    /// <param name="dir">機台上的資料夾，以 \ 結尾；空字串是磁碟清單</param>
+    /// <param name="token">取消</param>
+    public static async Task<List<Entry>> List(Session session, string dir, CancellationToken token)
+    {
+        using var hook = token.Register(session.Dispose);
+        var inbox = session.Inbox!;
+        var unicode = session.Version >= Utf8Version;
+
+        // 磁碟清單：「C:l\0D:f\0…」，每一個磁碟 4 個位元組
+        if (dir.Length == 0)
+        {
+            await Write(session, Compose(DirContentRequest, DrivesList, 0, null), token);
+            var drives = await Until(session, inbox, message => message.ContentType == DirPacket, token, "list", dir);
+
+            return [.. Encoding.ASCII.GetString(drives.Data).Split('\0')
+                .Where(one => one.Length >= 2 && one[1] == ':')
+                .Select(one => new Entry($"{one[0]}:\\", true, true, null, null))];
+        }
+
+        // 資料夾：先回完整路徑，空的就是讀不到
+        await Write(session, Compose(DirContentRequest, (ushort)(DirContent | (unicode ? DirContentUnicode : 0)), 0, session.Names.GetBytes(dir)), token);
+        var head = await Until(session, inbox, message => message.ContentType == DirPacket, token, "list", dir);
+        if ((head.ContentParam & ~DirUnicode) == DirInaccessible || head.Length == 0) throw new Fault("list", "list", dir, (head.ContentParam & ~DirUnicode) == DirInaccessible ? "rfbADirInaccessible" : "rfbADirectory（長度 0）");
+
+        // 每一項：WIN32_FIND_DATA 的前 44 個位元組（屬性、時間、大小）接著名稱；最後一則內容是空的
+        var entries = new List<Entry>();
+
+        while (true)
+        {
+            var one = await Until(session, inbox, message => message.ContentType == DirPacket, token, "list", dir);
+            if (one.Length == 0 || one.Data.Length < 44) break;
+
+            var data = one.Data;
+            var attributes = BitConverter.ToUInt32(data, 0);
+            var written = BitConverter.ToInt64(data, 20);
+            var size = ((long)BitConverter.ToUInt32(data, 28) << 32) | BitConverter.ToUInt32(data, 32);
+            var wide = (one.ContentParam & DirUnicode) != 0;
+            var name = wide ? Encoding.Unicode.GetString(data, 44, data.Length - 44) : session.Names.GetString(data, 44, data.Length - 44);
+            name = name.Split('\0')[0];
+            var folder = (attributes & 0x10) != 0;
+
+            if (name is "." or "..") continue;
+            entries.Add(new Entry(name, folder, false, folder ? null : size, written > 0 ? DateTime.FromFileTimeUtc(written) : null));
+        }
+
+        return entries;
+    }
+
+    /// <summary>在打開了檔案傳輸的連線上建一個資料夾；機台建不出（CommandReturn 回 -1）以 mkdir 結束，帶機台回的名稱</summary>
+    /// <param name="session">打開了檔案傳輸的連線</param>
+    /// <param name="dir">要建的資料夾的完整路徑（不以 \ 結尾）</param>
+    /// <param name="token">取消</param>
+    public static async Task MakeDir(Session session, string dir, CancellationToken token)
+    {
+        using var hook = token.Register(session.Dispose);
+
+        await Write(session, Compose(Command, DirCreate, 0, session.Names.GetBytes(dir + "\0")), token);
+        var reply = await Until(session, session.Inbox!, message => message.ContentType == CommandReturn, token, "mkdir", dir);
+
+        if (reply.Size == CannotCreate) throw new Fault("mkdir", "mkdir", dir, session.Names.GetString(reply.Data).TrimEnd('\0'));
+    }
+
+    /// <summary>到一台機台的一條連線：先建出來交給 Login 連上、登入，Open 打開檔案傳輸，用完就關；按了取消時也由它關掉</summary>
+    public sealed class Session : IDisposable
+    {
+        /// <summary>底下的 TCP 連線</summary>
+        public TcpClient Client { get; } = new();
+
+        /// <summary>這條連線的資料流；連上之後才有</summary>
+        public NetworkStream Stream { get; private set; } = null!;
+
+        /// <summary>從開始連線到登入成功花了幾毫秒</summary>
+        public int ConnectedMs { get; set; }
+
+        /// <summary>每像素幾位元組：略過畫面更新時要用</summary>
+        public int BytesPerPixel { get; set; } = 4;
+
+        /// <summary>機台報的檔案傳輸版本（UltraVNC 的 FT_PROTO_VERSION）；Open 之後才有</summary>
+        public int Version { get; internal set; }
+
+        /// <summary>遠端路徑與檔名的編碼：照機台報的版本是 UTF-8 或這一台電腦的系統字碼頁；Open 之後才有</summary>
+        public Encoding Names { get; internal set; } = Utf8;
+
+        /// <summary>機台送來、湊成一則一則的訊息；Open 之後才有</summary>
+        internal Inbox? Inbox { get; set; }
+
+        /// <summary>連上之後拿出資料流</summary>
+        public NetworkStream Open() => Stream = Client.GetStream();
+
+        /// <summary>關掉連線；關過再關不會怎樣</summary>
+        public void Dispose() => Client.Dispose();
+    }
+
+    /// <summary>送出的一個檔的結果</summary>
+    /// <param name="Relative">在遠端資料夾底下的相對路徑</param>
+    /// <param name="Bytes">這個檔多大</param>
+    /// <param name="Sent">送到了幾個位元組</param>
+    /// <param name="Outcome">ok 送到了；cannot-create 機台建不出（跳過）</param>
+    /// <param name="Reply">建不出時機台回的檔名（它要建的暫存名稱）；送到了是 null</param>
+    /// <param name="Remote">機台上的完整路徑</param>
+    public sealed record Put(string Relative, long Bytes, long Sent, string Outcome, string? Reply, string Remote);
+
+    /// <summary>機台上一個資料夾裡的一項，或磁碟清單裡的一個磁碟</summary>
+    /// <param name="Name">名稱；磁碟是「C:\」</param>
+    /// <param name="Folder">是資料夾（磁碟也算）</param>
+    /// <param name="Drive">是磁碟</param>
+    /// <param name="Size">檔案大小；資料夾、磁碟是 null</param>
+    /// <param name="Written">修改時間（UTC）；磁碟是 null</param>
+    public sealed record Entry(string Name, bool Folder, bool Drive, long? Size, DateTime? Written);
+
+    /// <summary>沒成功的那一次的事實：怎麼結束、停在哪一步、跟著的原文或對象、收到的回覆；句子由 vncscp.vncscp_note 照它寫</summary>
+    /// <param name="outcome">怎麼結束的，代碼見 vncscp.outcome 的說明</param>
+    /// <param name="step">停在哪一步，代碼見 vncscp.step 的說明；登入以前的結束不寫</param>
+    /// <param name="detail">系統或機台給的原文，或出事的那個資料夾、檔案</param>
+    /// <param name="reply">收到的回覆原文：Windows 回報的錯誤訊息（含代碼）、UltraVNC 給的原因字或回的代碼、建不出時它回的檔名；沒有是 null</param>
+    public sealed class Fault(string outcome, string? step = null, string? detail = null, string? reply = null) : IOException(outcome)
+    {
+        /// <summary>怎麼結束的</summary>
+        public string Outcome { get; } = outcome;
+
+        /// <summary>停在哪一步；沒有是 null</summary>
+        public string? Step { get; } = step;
+
+        /// <summary>系統或機台給的原文，或出事的那個資料夾、檔案；沒有是 null</summary>
+        public string? Detail { get; } = detail;
+
+        /// <summary>收到的回覆原文；沒有是 null</summary>
+        public string? Reply { get; } = reply;
+    }
+
+    #region 協定
+
+    /// <summary>等到要的那一則檔案傳輸訊息：收的那一條執行緒每湊好一則就叫醒這裡；10 秒都沒等到是 stalled（照這一步、這個對象）</summary>
+    /// <param name="step">在等哪一步</param>
+    /// <param name="subject">那一步在等哪一個資料夾或檔案</param>
+    private static async Task<Message> Until(Session session, Inbox inbox, Func<Message, bool> wanted, CancellationToken token, string step, string? subject)
+    {
+        while (true)
+        {
+            if (Check(inbox, wanted, token, step, subject) is { } found) return found;
+
+            try
+            {
+                if (!await inbox.Arrived.WaitAsync(Wait, token)) throw new Fault("stalled", step, subject);
+            }
+            catch (OperationCanceledException)
+            {
+                throw new OperationCanceledException(token);
+            }
+        }
+    }
+
+    /// <summary>看收進來、湊好的訊息：機台要中止是 aborted；收的那一邊斷了是 closed（照這一步、這個對象）；有要的那一則就拿出來，其他的丟掉</summary>
+    /// <param name="wanted">要的那一則；null 是只看有沒有出事</param>
+    private static Message? Check(Inbox inbox, Func<Message, bool>? wanted, CancellationToken token, string step, string? subject)
+    {
+        lock (inbox)
+        {
+            while (inbox.Ready.TryDequeue(out var message))
+            {
+                if (message.ContentType == AbortFileTransfer) throw new Fault("aborted", step, Utf8.GetString(message.Data).TrimEnd('\0'));
+                if (wanted?.Invoke(message) == true) return message;
+            }
+
+            token.ThrowIfCancellationRequested();
+            return inbox.Failed switch
+            {
+                null => null,
+                Fault { Outcome: "odd-encoding" or "odd-message" } fault => throw fault,
+                { InnerException: SocketException socket } => throw new Fault("closed", step, subject, Said(socket)),
+                _ => throw new Fault("closed", step, subject),
+            };
+        }
+    }
+
+    /// <summary>另一條執行緒：一直收機台送來的位元組、湊成一則一則，湊好就叫醒在等的那一邊；連線關掉（送完、取消、機台斷了）就停，記下為什麼</summary>
+    private static void Listen(Session session, Inbox inbox) =>
+        new Thread(() =>
+        {
+            var buffer = new byte[65536];
+            try
+            {
+                while (true)
+                {
+                    var got = session.Stream.Read(buffer, 0, buffer.Length);
+                    if (got == 0) throw new Fault("closed");
+
+                    lock (inbox)
+                    {
+                        inbox.Held.AddRange(buffer.AsSpan(0, got).ToArray());
+                        Parse(inbox);
+                    }
+
+                    inbox.Arrived.Release();
+                }
+            }
+            catch (Exception error) when (error is IOException or ObjectDisposedException or InvalidOperationException)
+            {
+                lock (inbox)
+                {
+                    inbox.Failed = error;
+                }
+
+                inbox.Arrived.Release();
+            }
+        }) { IsBackground = true, Name = "VNCSCP.Listen" }.Start();
+
+    /// <summary>從收到的位元組湊出完整的訊息：檔案傳輸的放進 Ready；畫面更新的像素、剪貼簿的字照長度丟掉（還沒到的記著，到了再丟）；鈴聲、保持連線只有一個位元組</summary>
+    private static void Parse(Inbox inbox)
+    {
+        var held = inbox.Held;
+
+        while (true)
+        {
+            // 正在丟的那一段：到了多少丟多少
+            var drop = (int)Math.Min(inbox.Skip, held.Count);
+            held.RemoveRange(0, drop);
+            inbox.Skip -= drop;
+            if (inbox.Skip > 0) return;
+
+            // 畫面更新還沒讀完的那幾塊：一塊 12 個位元組的頭（x、y、寬、高、編碼），後面照寬高丟
+            if (inbox.Rects > 0)
+            {
+                if (held.Count < 12) return;
+                var width = (held[4] << 8) | held[5];
+                var height = (held[6] << 8) | held[7];
+                var encoding = Number([.. held.GetRange(8, 4)]);
+                inbox.Skip = encoding == 0 ? (long)width * height * inbox.BytesPerPixel : encoding == 1 ? 4 : throw new Fault("odd-encoding", null, $"{encoding}");
+                held.RemoveRange(0, 12);
+                inbox.Rects--;
+                continue;
+            }
+
+            if (held.Count == 0) return;
+
+            switch (held[0])
+            {
+                // 檔案傳輸：type、contentType、contentParam（2 個位元組，UltraVNC 照它自己的位元組順序直接放，Windows 是小的在前）、size、length，再來是 length 個位元組的內容；太長的只留頭、內容丟掉
+                case FileTransfer:
+                    if (held.Count < 12) return;
+                    var size = Number([.. held.GetRange(4, 4)]);
+                    var length = Number([.. held.GetRange(8, 4)]);
+                    var kept = length <= MaxKept;
+                    if (kept && held.Count < 12 + length) return;
+                    inbox.Ready.Enqueue(new Message(held[1], (ushort)(held[2] | (held[3] << 8)), size, length, kept ? [.. held.GetRange(12, (int)length)] : []));
+                    held.RemoveRange(0, kept ? 12 + (int)length : 12);
+                    inbox.Skip = kept ? 0 : length;
+                    break;
+
+                // 畫面更新：type、pad、幾塊
+                case FramebufferUpdate:
+                    if (held.Count < 4) return;
+                    inbox.Rects = (held[2] << 8) | held[3];
+                    held.RemoveRange(0, 4);
+                    break;
+
+                // 鈴聲、保持連線：只有一個位元組
+                case Bell:
+                case KeepAlive:
+                    held.RemoveAt(0);
+                    break;
+
+                // 剪貼簿：type、pad、長度，再來是字
+                case CutText:
+                    if (held.Count < 8) return;
+                    inbox.Skip = Number([.. held.GetRange(4, 4)]);
+                    held.RemoveRange(0, 8);
+                    break;
+
+                default:
+                    throw new Fault("odd-message", null, $"{held[0]}");
+            }
+        }
+    }
+
+    /// <summary>組一則檔案傳輸訊息：type、contentType、contentParam（小的在前，跟 UltraVNC 一樣不換位元組順序）、size、length、資料</summary>
+    private static byte[] Compose(byte contentType, ushort contentParam, uint size, byte[]? data)
+    {
+        var body = data ?? [];
+        return [FileTransfer, contentType, (byte)contentParam, (byte)(contentParam >> 8), .. Big(size), .. Big((uint)body.Length), .. body];
+    }
+
+    /// <summary>Windows 回報的原文與錯誤代碼，例：「連線嘗試失敗…。 (10060)」</summary>
+    private static string Said(SocketException error) =>
+        $"{error.Message} ({error.ErrorCode})";
+
+    /// <summary>機台拒絕連線：讀它附的原因原文（細節與收到的回覆都是它）</summary>
+    private static async Task<Fault> Rejected(Session session, CancellationToken token)
+    {
+        var reason = await Reason(session, token);
+
+        return new Fault("rejected", null, reason, reason);
+    }
+
+    /// <summary>VNC 驗證的回應：密碼截斷補零到 8 bytes，每個 byte 位元反轉當 DES 金鑰，加密 16 bytes 挑戰</summary>
+    private static byte[] Respond(byte[] challenge, string password)
+    {
+        var key = Encoding.ASCII.GetBytes(password).Concat(new byte[8]).Take(8)
+            .Select(one => (byte)Enumerable.Range(0, 8).Aggregate(0, (bits, at) => (bits << 1) | ((one >> at) & 1)))
+            .ToArray();
+
+#pragma warning disable SYSLIB0021
+        using var des = DES.Create();
+#pragma warning restore SYSLIB0021
+        des.Mode = CipherMode.ECB;
+        des.Padding = PaddingMode.None;
+        des.Key = key;
+
+        using var encryptor = des.CreateEncryptor();
+        var response = new byte[16];
+        encryptor.TransformBlock(challenge, 0, 16, response, 0);
+        return response;
+    }
+
+    /// <summary>伺服器拒絕時附的原因原文；讀不到原因是 null</summary>
+    private static async Task<string?> Reason(Session session, CancellationToken token)
+    {
+        try
+        {
+            var length = Number(await Read(session, 4, token, "auth", null));
+            return Encoding.UTF8.GetString(await Read(session, (int)Math.Min(length, 1024), token, "auth", null));
+        }
+        catch (IOException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>讀滿 count 個位元組；對方關掉是 closed、等到這條連線的收送逾時是 stalled（都帶著在等哪一步），按了取消就照取消往上走</summary>
+    /// <param name="step">在等哪一步</param>
+    /// <param name="subject">那一步在等哪一個資料夾或檔案</param>
+    private static async Task<byte[]> Read(Session session, int count, CancellationToken token, string step, string? subject)
+    {
+        var buffer = new byte[count];
+
+        await Fill(session, buffer, count, token, step, subject);
+
+        return buffer;
+    }
+
+    /// <summary>照長度讀掉不要的內容；對方關掉是 closed、等太久是 stalled</summary>
+    private static async Task Skip(Session session, long count, CancellationToken token, string step, string? subject)
+    {
+        var buffer = new byte[65536];
+
+        for (var left = count; left > 0;)
+        {
+            var take = (int)Math.Min(left, buffer.Length);
+            await Fill(session, buffer, take, token, step, subject);
+            left -= take;
+        }
+    }
+
+    /// <summary>讀滿 count 個位元組：一次一次收到滿為止</summary>
+    private static async Task Fill(Session session, byte[] buffer, int count, CancellationToken token, string step, string? subject)
+    {
+        for (var read = 0; read < count;)
+        {
+            var piece = new byte[count - read];
+            var got = await Receive(session, piece, piece.Length, token, step, subject);
+            Array.Copy(piece, 0, buffer, read, got);
+            read += got;
+        }
+    }
+
+    /// <summary>收一次（最多 count 個位元組）：在背景的執行緒上照連線的收送逾時等；對方關掉是 closed、逾時是 stalled、按了取消（連線被關掉）照取消往上走</summary>
+    /// <returns>收到幾個位元組（至少一個）</returns>
+    private static async Task<int> Receive(Session session, byte[] buffer, int count, CancellationToken token, string step, string? subject)
+    {
+        try
+        {
+            var got = await Task.Run(() => session.Stream.Read(buffer, 0, count));
+            return got > 0 ? got : throw new Fault("closed", step, subject);
+        }
+        catch (Exception) when (token.IsCancellationRequested)
+        {
+            throw new OperationCanceledException(token);
+        }
+        catch (IOException error) when (error is not Fault && error.InnerException is SocketException { SocketErrorCode: SocketError.TimedOut })
+        {
+            throw new Fault("stalled", step, subject);
+        }
+        catch (IOException error) when (error is not Fault && error.InnerException is SocketException { SocketErrorCode: SocketError.ConnectionReset or SocketError.ConnectionAborted } socket)
+        {
+            throw new Fault("closed", step, subject, Said(socket));
+        }
+    }
+
+    /// <summary>送出一段並等它送完：在背景的執行緒上照連線的收送逾時等；逾時是 write-stalled，按了取消（連線被關掉）照取消往上走</summary>
+    private static async Task Write(Session session, byte[] bytes, CancellationToken token)
+    {
+        try
+        {
+            await Task.Run(() =>
+            {
+                session.Stream.Write(bytes, 0, bytes.Length);
+                session.Stream.Flush();
+            });
+        }
+        catch (Exception) when (token.IsCancellationRequested)
+        {
+            throw new OperationCanceledException(token);
+        }
+        catch (IOException error) when (error.InnerException is SocketException { SocketErrorCode: SocketError.TimedOut } socket)
+        {
+            throw new Fault("write-stalled", null, null, Said(socket));
+        }
+        catch (IOException error) when (error.InnerException is SocketException { SocketErrorCode: SocketError.ConnectionReset or SocketError.ConnectionAborted } socket)
+        {
+            // 機台那一端把連線關了（例：UltraVNC 收到一半當掉）：照「機台把連線關了」寫，收到的回覆是 Windows 的原文
+            throw new Fault("closed", null, null, Said(socket));
+        }
+    }
+
+    private static uint Number(byte[] bytes) => bytes.Aggregate(0u, (sum, one) => (sum << 8) | one);
+
+    private static byte[] Big(uint value) => [(byte)(value >> 24), (byte)(value >> 16), (byte)(value >> 8), (byte)value];
+
+    /// <summary>機台送來、還沒湊成一則的位元組，與湊好了還沒看的訊息</summary>
+    internal sealed class Inbox
+    {
+        /// <summary>收到了、還沒湊成一則的</summary>
+        public List<byte> Held { get; } = [];
+
+        /// <summary>接下來還要丟掉幾個位元組（畫面更新的像素、剪貼簿的字、太長的內容）</summary>
+        public long Skip { get; set; }
+
+        /// <summary>這一則畫面更新還有幾塊沒讀</summary>
+        public int Rects { get; set; }
+
+        /// <summary>每像素幾位元組：丟畫面更新的像素時要用</summary>
+        public int BytesPerPixel { get; init; } = 4;
+
+        /// <summary>湊好了的檔案傳輸訊息</summary>
+        public Queue<Message> Ready { get; } = new();
+
+        /// <summary>湊好一則（或收的那一邊停了）就放一次</summary>
+        public SemaphoreSlim Arrived { get; } = new(0);
+
+        /// <summary>收的那一邊為什麼停了；還在收是 null</summary>
+        public Exception? Failed { get; set; }
+    }
+
+    /// <summary>一則檔案傳輸訊息</summary>
+    internal sealed record Message(byte ContentType, ushort ContentParam, uint Size, uint Length, byte[] Data);
+
+    #endregion
+
+    #region 對照
+
+    /// <summary>連上之後每一步最多等多久（這條連線的收送逾時）；vncscp.vncscp_note 的「等了 10 秒」照這個值寫</summary>
+    private static readonly TimeSpan Wait = TimeSpan.FromSeconds(10);
+
+    /// <summary>機台報的檔案傳輸版本 4 以後，遠端路徑與檔名用 UTF-8（2026-10-15 對 UltraVNC 1.8.3 實測，ANSI 送的中文檔名在機台上變亂碼）；機台送來的中止原因也照它讀</summary>
+    private static readonly Encoding Utf8 = new UTF8Encoding(false);
+
+    /// <summary>這一台電腦的系統字碼頁（ANSI，例：繁體中文 Windows 是 950）：機台的檔案傳輸版本 4 以前，UltraVNC Viewer 照它送遠端路徑與檔名（CP_ACP）</summary>
+    [DllImport("kernel32.dll")]
+    private static extern uint GetACP();
+
+    /// <summary>從這一版起遠端路徑與檔名用 UTF-8（UltraVNC 的 FT_PROTO_VERSION_4，1.7.1.9 起）</summary>
+    private const int Utf8Version = 4;
+
+    /// <summary>從這一版起有「檔案傳輸開著、關了」的訊息（UltraVNC 的 FT_PROTO_VERSION_3）</summary>
+    private const int SessionVersion = 3;
+
+    /// <summary>畫面只要 Raw 編碼</summary>
+    private const uint RawEncoding = 0;
+
+    /// <summary>要機台報檔案傳輸版本的假編碼（UltraVNC 的 rfbEncodingFTProtocolVersion）</summary>
+    private const uint FTProtocolVersionEncoding = 0xFFFF8002;
+
+    /// <summary>一塊送多少</summary>
+    private const int Block = 8192;
+
+    /// <summary>收到的訊息內容超過這麼長就讀掉不留</summary>
+    private const uint MaxKept = 1 << 20;
+
+    private const byte VncAuthentication = 2;
+    private const byte FramebufferUpdate = 0;
+    private const byte Bell = 2;
+    private const byte CutText = 3;
+    private const byte KeepAlive = 13;
+    private const byte FileTransfer = 7;
+    private const byte FileTransferRequest = 3;
+    private const byte FileTransferAccess = 14;
+    private const byte FileTransferSessionStart = 15;
+    private const byte FileTransferSessionEnd = 16;
+    private const byte FileTransferProtocolVersion = 17;
+
+    /// <summary>檔案傳輸的版本：要權限時帶給機台（UltraVNC 的 rfbFileTransferVersion）</summary>
+    private const byte FileTransferVersion = 3;
+    private const byte FilePacket = 5;
+    private const byte EndOfFile = 6;
+    private const byte AbortFileTransfer = 7;
+    private const byte FileTransferOffer = 8;
+    private const byte FileAcceptHeader = 9;
+    private const byte Command = 10;
+    private const byte CommandReturn = 11;
+    private const byte DirCreate = 1;
+    private const byte DirContentRequest = 1;
+    private const byte DirPacket = 2;
+
+    /// <summary>要的是磁碟清單（rfbRDrivesList）</summary>
+    private const ushort DrivesList = 2;
+
+    /// <summary>要的是一個資料夾的內容（rfbRDirContent）</summary>
+    private const ushort DirContent = 1;
+
+    /// <summary>要資料夾內容時加上：每一項給 WIN32_FIND_DATAW（rfbRDirContentUnicode）</summary>
+    private const ushort DirContentUnicode = 0x8000;
+
+    /// <summary>機台回的那一項是 WIN32_FIND_DATAW（rfbADirUnicode）</summary>
+    private const ushort DirUnicode = 0x8000;
+
+    /// <summary>資料夾在但讀不到（rfbADirInaccessible，新版 UltraVNC）</summary>
+    private const ushort DirInaccessible = 18;
+    private const uint CannotCreate = 0xFFFFFFFF;
+
+    #endregion
+}

@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFrameworks>net10.0-windows;net6.0-windows</TargetFrameworks>
+    <!-- 同一套程式編兩份：net10 給 Win10～11，net6 給 Win7（.NET 7 之後不支援 Win7）；net6 已停止支援，關掉那一條提醒 -->
+    <CheckEolTargetFramework>false</CheckEolTargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <!-- 共用表格（Table）是 WPF 元件：平台與每一支工具的畫面都用這一份 -->
+    <UseWPF>true</UseWPF>
+    <RootNamespace>HelixStudio.Contract</RootNamespace>
+    <AssemblyName>HelixStudio.Contract</AssemblyName>
+  </PropertyGroup>
+
+</Project>

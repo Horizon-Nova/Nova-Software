@@ -1,0 +1,151 @@
+﻿<Window x:Class="ProcessMonitor.Alert"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:ProcessMonitor"
+        xmlns:logic="clr-namespace:ProcessMonitor.Logic"
+        xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+        mc:Ignorable="d" d:DataContext="{d:DesignInstance Type=logic:MonitorLogic+HangView}"
+        x:Name="Self" Title="軟體監控" Width="448" SizeToContent="Height" WindowStyle="None" AllowsTransparency="True" Background="Transparent"
+        ResizeMode="NoResize" ShowInTaskbar="False" ShowActivated="False" Topmost="True"
+        FontFamily="{StaticResource UiFont}" FontSize="{DynamicResource Text}" Foreground="{DynamicResource TextPrimary}">
+
+    <!-- HelixStudio 不在最前面時，桌面右下角的提醒：沒有回應的那一個；不搶焦點、一直在最上面；照畫布「軟體監控 › 跳到最上面」 -->
+    <Window.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="/ProcessMonitor;component/Styles.xaml" />
+            </ResourceDictionary.MergedDictionaries>
+
+            <!-- 沒有回應、還沒專注時才有的（說明、專注鈕） -->
+            <Style x:Key="WhenHung" TargetType="FrameworkElement">
+                <Style.Triggers>
+                    <DataTrigger Binding="{Binding focused}" Value="True">
+                        <Setter Property="Visibility" Value="Collapsed" />
+                    </DataTrigger>
+                    <DataTrigger Binding="{Binding Ended, ElementName=Self}" Value="True">
+                        <Setter Property="Visibility" Value="Collapsed" />
+                    </DataTrigger>
+                </Style.Triggers>
+            </Style>
+
+            <!-- 正在專注它、還沒結束時才有的（讓出哪些、取消專注） -->
+            <Style x:Key="WhenFocused" TargetType="FrameworkElement">
+                <Setter Property="Visibility" Value="Collapsed" />
+                <Style.Triggers>
+                    <DataTrigger Binding="{Binding focused}" Value="True">
+                        <Setter Property="Visibility" Value="Visible" />
+                    </DataTrigger>
+                    <DataTrigger Binding="{Binding Ended, ElementName=Self}" Value="True">
+                        <Setter Property="Visibility" Value="Collapsed" />
+                    </DataTrigger>
+                </Style.Triggers>
+            </Style>
+
+            <!-- 已經結束才有的 -->
+            <Style x:Key="WhenEnded" TargetType="FrameworkElement">
+                <Setter Property="Visibility" Value="Collapsed" />
+                <Style.Triggers>
+                    <DataTrigger Binding="{Binding Ended, ElementName=Self}" Value="True">
+                        <Setter Property="Visibility" Value="Visible" />
+                    </DataTrigger>
+                </Style.Triggers>
+            </Style>
+
+            <!-- 還沒結束才有的（結束鈕） -->
+            <Style x:Key="WhenLive" TargetType="FrameworkElement">
+                <Style.Triggers>
+                    <DataTrigger Binding="{Binding Ended, ElementName=Self}" Value="True">
+                        <Setter Property="Visibility" Value="Collapsed" />
+                    </DataTrigger>
+                </Style.Triggers>
+            </Style>
+        </ResourceDictionary>
+    </Window.Resources>
+
+    <!-- 外面留 24 給陰影 -->
+    <Border Margin="24" CornerRadius="{StaticResource RadiusMd}" BorderThickness="1" Background="{DynamicResource Surface}" BorderBrush="{DynamicResource Divider}">
+        <Border.Effect>
+            <DropShadowEffect BlurRadius="64" ShadowDepth="16" Direction="270" Opacity="0.26" />
+        </Border.Effect>
+        <StackPanel>
+            <StackPanel Margin="16">
+                <DockPanel Margin="0,0,0,8">
+                    <Image DockPanel.Dock="Left" Source="{StaticResource HelixMark}" Width="16" Height="16" Margin="0,0,8,0" VerticalAlignment="Center" />
+                    <Button DockPanel.Dock="Right" Style="{StaticResource Glyph}" Width="24" Height="24" Margin="0,-4,-4,-4" ToolTip="先不管；監控台上的橫幅還在" AutomationProperties.Name="關閉"
+                            Content="{StaticResource IconX}" ContentTemplate="{StaticResource LucideIcon}" Click="Dismissed" />
+                    <TextBlock Text="HelixStudio · 軟體監控" Foreground="{DynamicResource TextMuted}" VerticalAlignment="Center" />
+                </DockPanel>
+
+                <!-- 標題：名字＋它現在怎樣（用詞跟監控台的狀態欄一樣）；名字太長收成「…」，後半句一直看得到 -->
+                <!-- 整列靠左、自己的寬度照內容：後半句緊接在名字後面；放不下時名字那一欄先縮 -->
+                <Grid Margin="0,0,0,4" HorizontalAlignment="Left">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="1" Padding="4,0,0,0" FontSize="{DynamicResource Title}" FontWeight="SemiBold">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock">
+                                <Setter Property="Foreground" Value="{DynamicResource Danger}" />
+                                <Setter Property="Text" Value="{Binding tail}" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding focused}" Value="True">
+                                        <Setter Property="Foreground" Value="{DynamicResource TextPrimary}" />
+                                        <Setter Property="Text" Value="專注中 · 還沒有回應" />
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding Ended, ElementName=Self}" Value="True">
+                                        <Setter Property="Foreground" Value="{DynamicResource TextPrimary}" />
+                                        <Setter Property="Text" Value="已停止" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+                    <TextBlock Grid.Column="0" Text="{Binding name}" FontSize="{DynamicResource Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock">
+                                <Setter Property="Foreground" Value="{DynamicResource Danger}" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding focused}" Value="True">
+                                        <Setter Property="Foreground" Value="{DynamicResource TextPrimary}" />
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding Ended, ElementName=Self}" Value="True">
+                                        <Setter Property="Foreground" Value="{DynamicResource TextPrimary}" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+                </Grid>
+
+                <!-- 沒有回應：從幾點起、它還在不在動；同一時間吃最多 -->
+                <StackPanel Style="{StaticResource WhenHung}">
+                    <TextBlock TextWrapping="Wrap">
+                        <Run Text="{Binding since_text, Mode=OneWay}" FontFamily="{StaticResource MonoFont}" /><Run Text=" 起 · " /><Run Text="{Binding word, Mode=OneWay}" /><Run Text="：CPU " /><Run Text="{Binding cpu, Mode=OneWay}" FontFamily="{StaticResource MonoFont}" /><Run Text="、磁碟寫入 " /><Run Text="{Binding write, Mode=OneWay}" FontFamily="{StaticResource MonoFont}" />
+                    </TextBlock>
+                    <TextBlock Foreground="{DynamicResource TextMuted}" TextWrapping="Wrap">
+                        <Run Text="同一時間吃最多：" /><Run Text="{Binding alert_tops, Mode=OneWay}" />
+                    </TextBlock>
+                </StackPanel>
+
+                <!-- 專注中：其他軟體讓出哪些 -->
+                <TextBlock Style="{StaticResource WhenFocused}" TextWrapping="Wrap">
+                    <Run Text="其他軟體讓出 " /><Run Text="{Binding gives, Mode=OneWay}" />
+                </TextBlock>
+
+                <!-- 已停止 -->
+                <TextBlock Style="{StaticResource WhenEnded}" Text="它沒存的工作不見了 · 黑盒子記了一筆" />
+            </StackPanel>
+
+            <DockPanel Margin="16,0,16,16">
+                <Button DockPanel.Dock="Left" Style="{StaticResource Plain}" Content="打開監控台" Click="Opened" />
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                    <ContentControl Focusable="False" Style="{StaticResource WhenFocused}"><Button Style="{StaticResource Plain}" Content="取消專注" Click="Unfocused" /></ContentControl>
+                    <ContentControl Focusable="False" Margin="8,0,0,0" Style="{StaticResource WhenLive}"><local:HoldButton Style="{StaticResource Hold}" Content="按住結束" Held="EndHeld" /></ContentControl>
+                    <ContentControl Focusable="False" Margin="8,0,0,0" Style="{StaticResource WhenHung}"><Button Style="{StaticResource Primary}" Content="專注它" Click="Focused" /></ContentControl>
+                </StackPanel>
+            </DockPanel>
+        </StackPanel>
+    </Border>
+</Window>

@@ -1,0 +1,49 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:sys="clr-namespace:System;assembly=System.Runtime">
+
+    <!-- InSpecTool 畫面上的圖示（lucide，24×24 畫布的路徑），交給平台的 LucideIcon 範本畫；顏色跟著 ContentControl 的 Foreground -->
+    <x:Array x:Key="GlyphCheck" Type="sys:String"><sys:String>M20 6 9 17l-5-5</sys:String></x:Array>
+    <x:Array x:Key="GlyphChevronDown" Type="sys:String"><sys:String>m6 9 6 6 6-6</sys:String></x:Array>
+    <x:Array x:Key="GlyphSearch" Type="sys:String"><sys:String>m21 21-4.34-4.34</sys:String><sys:String>M 3,11 A 8,8 0 1 1 19,11 A 8,8 0 1 1 3,11 Z</sys:String></x:Array>
+    <x:Array x:Key="GlyphX" Type="sys:String"><sys:String>M18 6 6 18</sys:String><sys:String>m6 6 12 12</sys:String></x:Array>
+    <x:Array x:Key="GlyphCalendar" Type="sys:String"><sys:String>M8 2v4</sys:String><sys:String>M16 2v4</sys:String><sys:String>M 5,4 L 19,4 A 2,2 0 0 1 21,6 L 21,20 A 2,2 0 0 1 19,22 L 5,22 A 2,2 0 0 1 3,20 L 3,6 A 2,2 0 0 1 5,4 Z</sys:String><sys:String>M3 10h18</sys:String></x:Array>
+    <x:Array x:Key="GlyphFolderOpen" Type="sys:String"><sys:String>m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2</sys:String></x:Array>
+    <x:Array x:Key="GlyphCopy" Type="sys:String"><sys:String>M8 8h13v13H8z</sys:String><sys:String>M4 16V4a1 1 0 0 1 1-1h11</sys:String></x:Array>
+    <x:Array x:Key="GlyphAlert" Type="sys:String"><sys:String>M12 8v4</sys:String><sys:String>M12 16h.01</sys:String><sys:String>M 3,12 A 9,9 0 1 1 21,12 A 9,9 0 1 1 3,12 Z</sys:String></x:Array>
+    <x:Array x:Key="GlyphPlus" Type="sys:String"><sys:String>M5 12h14</sys:String><sys:String>M12 5v14</sys:String></x:Array>
+    <x:Array x:Key="GlyphMore" Type="sys:String"><sys:String>M 11,5 A 1,1 0 1 1 13,5 A 1,1 0 1 1 11,5 Z</sys:String><sys:String>M 11,12 A 1,1 0 1 1 13,12 A 1,1 0 1 1 11,12 Z</sys:String><sys:String>M 11,19 A 1,1 0 1 1 13,19 A 1,1 0 1 1 11,19 Z</sys:String></x:Array>
+
+    <!-- 主要按鈕：主色底、白字；平台的 FillButton 換顏色，不能按時照它淡掉 -->
+    <Style x:Key="PrimaryButton" TargetType="Button" BasedOn="{StaticResource FillButton}">
+        <Setter Property="Background" Value="{DynamicResource Accent}" />
+        <Setter Property="Foreground" Value="{DynamicResource OnAccent}" />
+        <Setter Property="BorderBrush" Value="Transparent" />
+    </Style>
+
+    <!-- 次要按鈕：平台的 FillButton，字不加粗 -->
+    <Style x:Key="PlainButton" TargetType="Button" BasedOn="{StaticResource FillButton}">
+        <Setter Property="FontWeight" Value="Normal" />
+    </Style>
+
+    <!-- 只有圖示的按鈕：透明、沒有框，按下時蓋一層 -->
+    <Style x:Key="GlyphButton" TargetType="Button" BasedOn="{StaticResource FillButton}">
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="BorderBrush" Value="Transparent" />
+        <Setter Property="Padding" Value="0" />
+        <Setter Property="Foreground" Value="{DynamicResource TextSecondary}" />
+    </Style>
+
+    <!-- 蓋在畫面上的小視窗：白底、細框、圓角 4、淡陰影 -->
+    <Style x:Key="DialogCard" TargetType="Border">
+        <Setter Property="Background" Value="{DynamicResource Surface}" />
+        <Setter Property="BorderBrush" Value="#1a000000" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="4" />
+        <Setter Property="Effect">
+            <Setter.Value>
+                <DropShadowEffect BlurRadius="24" ShadowDepth="8" Direction="270" Opacity=".18" />
+            </Setter.Value>
+        </Setter>
+    </Style>
+</ResourceDictionary>

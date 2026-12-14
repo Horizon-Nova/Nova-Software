@@ -1,0 +1,713 @@
+﻿<UserControl x:Class="InSpecTool.Measure"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:sys="clr-namespace:System;assembly=System.Runtime"
+             xmlns:hx="clr-namespace:HelixStudio.Contract;assembly=HelixStudio.Contract"
+             xmlns:core="clr-namespace:InSpecTool.Core"
+             xmlns:logic="clr-namespace:InSpecTool.Logic"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             mc:Ignorable="d"
+             d:DataContext="{d:DesignInstance Type=logic:InspecLogic+MeasureModel}"
+             FontFamily="{DynamicResource UiFont}" FontSize="{DynamicResource Text}" Foreground="{DynamicResource TextPrimary}"
+             IsVisibleChanged="Shown">
+
+    <UserControl.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="/InSpecTool;component/Icons.xaml" />
+            </ResourceDictionary.MergedDictionaries>
+
+            <!-- 最近執行裡每一個欄位那一欄的預設寬 -->
+            <sys:Double x:Key="FieldWidth">96</sys:Double>
+
+            <!-- 左欄的標籤：次要字色；這一欄跟著最長的名稱，最窄 48、最寬 120，放不下就換行 -->
+            <Style x:Key="Label" TargetType="TextBlock">
+                <Setter Property="Foreground" Value="{DynamicResource TextMuted}" />
+                <Setter Property="VerticalAlignment" Value="Center" />
+                <Setter Property="MinWidth" Value="48" />
+                <Setter Property="MaxWidth" Value="120" />
+                <Setter Property="TextWrapping" Value="Wrap" />
+                <Setter Property="Margin" Value="0,0,8,0" />
+            </Style>
+
+            <!-- 左欄的輸入框：跑的時候字變淡 -->
+            <Style x:Key="FieldBox" TargetType="TextBox" BasedOn="{StaticResource SearchBox}">
+                <Style.Triggers>
+                    <Trigger Property="IsEnabled" Value="False">
+                        <Setter Property="Foreground" Value="{DynamicResource TextFaint}" />
+                    </Trigger>
+                </Style.Triggers>
+            </Style>
+
+            <!-- 中間的分隔：看起來 1px，抓得到 12px；拖的時候 2px 主色 -->
+            <Style x:Key="ColumnSplitter" TargetType="GridSplitter">
+                <Setter Property="Width" Value="12" />
+                <Setter Property="HorizontalAlignment" Value="Stretch" />
+                <Setter Property="VerticalAlignment" Value="Stretch" />
+                <Setter Property="ResizeBehavior" Value="PreviousAndNext" />
+                <Setter Property="ResizeDirection" Value="Columns" />
+                <Setter Property="Cursor" Value="SizeWE" />
+                <Setter Property="Focusable" Value="False" />
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="GridSplitter">
+                            <Grid Background="Transparent">
+                                <Border x:Name="line" Width="1" Background="{DynamicResource HairLine}" />
+                            </Grid>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsDragging" Value="True">
+                                    <Setter TargetName="line" Property="Width" Value="2" />
+                                    <Setter TargetName="line" Property="Background" Value="{DynamicResource Accent}" />
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+
+            <!-- 量測程式的一列：最矮 32；點一列是選它，點兩下就執行；選中的淡藍底、深藍字 -->
+            <Style x:Key="ProgramRow" TargetType="ListBoxItem">
+                <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                <EventSetter Event="MouseDoubleClick" Handler="RunTwice" />
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="ListBoxItem">
+                            <Border x:Name="row" Background="Transparent" BorderBrush="{DynamicResource HairLine}"
+                                    BorderThickness="0,0,0,1" Padding="16,6" MinHeight="32">
+                                <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Stretch" />
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsSelected" Value="True">
+                                    <Setter TargetName="row" Property="Background" Value="{DynamicResource Brand100}" />
+                                    <Setter Property="Foreground" Value="{DynamicResource Brand700}" />
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+
+            <!-- 結果的一列：上面一條細線；左邊標籤 88，右邊值 -->
+            <Style x:Key="FactRow" TargetType="Border">
+                <Setter Property="BorderBrush" Value="{DynamicResource HairLine}" />
+                <Setter Property="BorderThickness" Value="0,1,0,0" />
+                <Setter Property="Padding" Value="16,12" />
+            </Style>
+            <Style x:Key="FactLabel" TargetType="TextBlock">
+                <Setter Property="Grid.Column" Value="0" />
+                <Setter Property="Foreground" Value="{DynamicResource TextMuted}" />
+                <Setter Property="TextWrapping" Value="Wrap" />
+                <Setter Property="LineHeight" Value="{DynamicResource TextLine}" />
+            </Style>
+            <Style x:Key="FactValue" TargetType="TextBlock">
+                <Setter Property="Grid.Column" Value="1" />
+                <Setter Property="FontFamily" Value="{DynamicResource MonoFont}" />
+                <Setter Property="TextWrapping" Value="Wrap" />
+                <Setter Property="LineHeight" Value="{DynamicResource TextLine}" />
+                <Setter Property="Margin" Value="12,0,0,0" />
+            </Style>
+        </ResourceDictionary>
+    </UserControl.Resources>
+
+    <Grid>
+        <!-- 左右兩欄並排、各自捲；中間的分隔可以左右拖 -->
+        <Grid>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition x:Name="LeftColumn" Width="{Binding left_width, Mode=OneWay}" MinWidth="280" />
+                <ColumnDefinition Width="12" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+
+            <!-- 左：條碼與欄位；欄位多寡與名稱照欄位結構 -->
+            <Border Grid.Column="0" Background="{DynamicResource Surface}">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                    <StackPanel Margin="16,12" Grid.IsSharedSizeScope="True">
+                        <!-- 跑的時候不能改 -->
+                        <StackPanel>
+                            <StackPanel.Style>
+                                <Style TargetType="StackPanel">
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding running}" Value="True">
+                                            <Setter Property="IsEnabled" Value="False" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </StackPanel.Style>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" SharedSizeGroup="Label" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="條碼" Style="{StaticResource Label}" />
+                                <Border Grid.Column="1" Style="{StaticResource SearchFrame}">
+                                    <TextBox x:Name="Barcode" Text="{Binding barcode, UpdateSourceTrigger=PropertyChanged, NotifyOnSourceUpdated=True}" Style="{StaticResource FieldBox}"
+                                             FontFamily="{DynamicResource MonoFont}" Binding.SourceUpdated="Typed" AutomationProperties.Name="條碼" />
+                                </Border>
+                                <Button Grid.Column="2" Content="清除" Style="{StaticResource PlainButton}" Margin="8,0,0,0" Click="Clear" />
+                            </Grid>
+
+                            <!-- 條碼下面平常不寫字；含「_」才寫原因 -->
+                            <Grid Margin="0,4,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" SharedSizeGroup="Label" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Grid.Style>
+                                    <Style TargetType="Grid">
+                                        <Setter Property="Visibility" Value="Collapsed" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding blocked}" Value="True">
+                                                <Setter Property="Visibility" Value="Visible" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Grid.Style>
+                                <TextBlock Grid.Column="1" Text="條碼裡有不允許的字元「_」，沒有填入欄位。" Foreground="{DynamicResource Danger}" TextWrapping="Wrap" LineHeight="{DynamicResource TextLine}" />
+                            </Grid>
+
+                            <Border Height="1" Background="{DynamicResource HairLine}" Margin="0,12,0,4" />
+
+                            <!-- 條碼下面照欄位結構一格一格排；量測頁不能改的那一格灰底唯讀，下面寫為什麼 -->
+                            <ItemsControl ItemsSource="{Binding fields}" Focusable="False">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Grid Margin="0,8,0,0">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto" SharedSizeGroup="Label" />
+                                                <ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
+                                            <Grid.RowDefinitions>
+                                                <RowDefinition Height="Auto" />
+                                                <RowDefinition Height="Auto" />
+                                            </Grid.RowDefinitions>
+                                            <TextBlock Grid.Column="0" Text="{Binding name}" Style="{StaticResource Label}" />
+                                            <Border Grid.Column="1">
+                                                <Border.Style>
+                                                    <Style TargetType="Border" BasedOn="{StaticResource SearchFrame}">
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding editable}" Value="False">
+                                                                <Setter Property="Background" Value="{DynamicResource WindowBack}" />
+                                                                <Setter Property="BorderBrush" Value="{DynamicResource HairLine}" />
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </Border.Style>
+                                                <TextBox Text="{Binding value, UpdateSourceTrigger=LostFocus}" LostFocus="Edited" AutomationProperties.Name="{Binding name}">
+                                                    <TextBox.Style>
+                                                        <Style TargetType="TextBox" BasedOn="{StaticResource FieldBox}">
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding editable}" Value="False">
+                                                                    <Setter Property="IsReadOnly" Value="True" />
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </TextBox.Style>
+                                                </TextBox>
+                                            </Border>
+                                            <TextBlock Grid.Row="1" Grid.Column="1" Margin="0,4,0,0" Foreground="{DynamicResource TextMuted}" TextWrapping="Wrap" LineHeight="{DynamicResource TextLine}">
+                                                <TextBlock.Style>
+                                                    <Style TargetType="TextBlock">
+                                                        <Setter Property="Visibility" Value="Collapsed" />
+                                                        <Setter Property="Text" Value="只從條碼帶入" />
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding editable}" Value="False">
+                                                                <Setter Property="Visibility" Value="Visible" />
+                                                            </DataTrigger>
+                                                            <DataTrigger Binding="{Binding mode}" Value="confirm">
+                                                                <Setter Property="Text" Value="只從條碼帶入，執行時確認" />
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </TextBlock.Style>
+                                            </TextBlock>
+                                        </Grid>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+
+                        <!-- 跑的時候：欄位下面寫為什麼不能改 -->
+                        <Grid Margin="0,8,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" SharedSizeGroup="Label" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <Grid.Style>
+                                <Style TargetType="Grid">
+                                    <Setter Property="Visibility" Value="Collapsed" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding running}" Value="True">
+                                            <Setter Property="Visibility" Value="Visible" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Grid.Style>
+                            <TextBlock Grid.Column="1" Text="執行中，跑完或停止才能改" Foreground="{DynamicResource TextMuted}" TextWrapping="Wrap" LineHeight="{DynamicResource TextLine}" />
+                        </Grid>
+                    </StackPanel>
+                </ScrollViewer>
+            </Border>
+
+            <GridSplitter Grid.Column="1" Style="{StaticResource ColumnSplitter}" PreviewMouseLeftButtonDown="Dragging" DragCompleted="Resized" />
+
+            <!-- 右：量測程式佔大的 618，最近執行佔小的 382 -->
+            <Grid Grid.Column="2">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="618*" />
+                    <RowDefinition Height="382*" />
+                </Grid.RowDefinitions>
+
+                <Border Grid.Row="0" MinHeight="30" Padding="16,3" BorderBrush="{DynamicResource HairLine}" BorderThickness="0,0,0,1">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0" Text="量測程式" FontWeight="SemiBold" VerticalAlignment="Center" />
+                        <!-- 幾支；查找中是破折號 -->
+                        <TextBlock Grid.Column="1" FontFamily="{DynamicResource MonoFont}" Foreground="{DynamicResource TextMuted}" Margin="8,0,0,0" VerticalAlignment="Center">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="Text" Value="{Binding programs.Count}" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding scanning}" Value="True">
+                                            <Setter Property="Text" Value="—" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
+                        <!-- 上一次跑完的結果：跑完顯示結果關著時，只看得到這一行；歸檔了綠字，沒有歸檔紅字 -->
+                        <TextBlock Grid.Column="2" Text="{Binding status.status_text}" Margin="16,0,12,0" VerticalAlignment="Center" TextWrapping="Wrap" LineHeight="{DynamicResource TextLine}">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="Foreground" Value="{DynamicResource Danger}" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding status.archived}" Value="True">
+                                            <Setter Property="Foreground" Value="{DynamicResource Success}" />
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding status}" Value="{x:Null}">
+                                            <Setter Property="Visibility" Value="Collapsed" />
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding running}" Value="True">
+                                            <Setter Property="Visibility" Value="Collapsed" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
+                        <!-- 跑的時候、查找中不能再按 -->
+                        <Button Grid.Column="3" Content="重新查找" Click="Again" VerticalAlignment="Center">
+                            <Button.Style>
+                                <Style TargetType="Button" BasedOn="{StaticResource PlainButton}">
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding running}" Value="True">
+                                            <Setter Property="IsEnabled" Value="False" />
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding scanning}" Value="True">
+                                            <Setter Property="IsEnabled" Value="False" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Button.Style>
+                        </Button>
+                    </Grid>
+                </Border>
+
+                <Grid Grid.Row="1">
+                    <!-- 點一列是選它；選到的那一列右邊有「執行」，點兩下或按 Enter 也是執行；跑的時候只剩執行中那一列的「停止」能按 -->
+                    <ListBox x:Name="Programs" ItemsSource="{Binding programs}" SelectedItem="{Binding selected}" BorderThickness="0" Padding="0"
+                             ItemContainerStyle="{StaticResource ProgramRow}" AutomationProperties.Name="量測程式"
+                             VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling" VirtualizingPanel.ScrollUnit="Pixel"
+                             ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto"
+                             PreviewKeyDown="ProgramKey" PreviewMouseLeftButtonDown="ProgramPress">
+                        <ListBox.Style>
+                            <Style TargetType="ListBox">
+                                <Setter Property="Background" Value="Transparent" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding running}" Value="True">
+                                        <Setter Property="Background" Value="{DynamicResource Surface}" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </ListBox.Style>
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                                        <TextBlock Text="{Binding program_name}" TextWrapping="Wrap" LineHeight="{DynamicResource TextLine}" />
+                                        <TextBlock Text="{Binding folder}" TextWrapping="Wrap" LineHeight="{DynamicResource TextLine}">
+                                            <TextBlock.Style>
+                                                <Style TargetType="TextBlock">
+                                                    <Setter Property="Foreground" Value="{DynamicResource TextMuted}" />
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True">
+                                                            <Setter Property="Foreground" Value="{DynamicResource Brand700}" />
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </TextBlock.Style>
+                                        </TextBlock>
+                                    </StackPanel>
+                                    <!-- 執行中那一列：執行中、停止 -->
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <StackPanel.Style>
+                                            <Style TargetType="StackPanel">
+                                                <Setter Property="Visibility" Value="Collapsed" />
+                                                <Style.Triggers>
+                                                    <MultiDataTrigger>
+                                                        <MultiDataTrigger.Conditions>
+                                                            <Condition Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True" />
+                                                            <Condition Binding="{Binding DataContext.running, RelativeSource={RelativeSource AncestorType=ListBox}}" Value="True" />
+                                                        </MultiDataTrigger.Conditions>
+                                                        <Setter Property="Visibility" Value="Visible" />
+                                                    </MultiDataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </StackPanel.Style>
+                                        <TextBlock Text="執行中" Foreground="{DynamicResource Accent}" Margin="12,0,0,0" VerticalAlignment="Center" />
+                                        <Button Content="停止" Style="{StaticResource PlainButton}" Margin="8,0,0,0" Foreground="{DynamicResource TextPrimary}" Click="Stop" />
+                                    </StackPanel>
+                                    <!-- 選到的那一列（沒在跑）：執行 -->
+                                    <Button Grid.Column="1" Content="執行" Margin="12,0,0,0" VerticalAlignment="Center" Click="RunPicked">
+                                        <Button.Style>
+                                            <Style TargetType="Button" BasedOn="{StaticResource PrimaryButton}">
+                                                <Setter Property="Visibility" Value="Collapsed" />
+                                                <Style.Triggers>
+                                                    <MultiDataTrigger>
+                                                        <MultiDataTrigger.Conditions>
+                                                            <Condition Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True" />
+                                                            <Condition Binding="{Binding DataContext.running, RelativeSource={RelativeSource AncestorType=ListBox}}" Value="False" />
+                                                        </MultiDataTrigger.Conditions>
+                                                        <Setter Property="Visibility" Value="Visible" />
+                                                    </MultiDataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </Button.Style>
+                                    </Button>
+                                    <TextBlock Grid.Column="2" Text="{Binding changed_text}" FontFamily="{DynamicResource MonoFont}" Margin="12,0,0,0" VerticalAlignment="Center" />
+                                </Grid>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                    <!-- 清單是空的時候寫為什麼：還在找、還沒有料號、或搜尋資料夾裡沒有符合的檔 -->
+                    <Border MinHeight="32" Padding="16,6" VerticalAlignment="Top" IsHitTestVisible="False">
+                        <Grid VerticalAlignment="Center" TextElement.Foreground="{DynamicResource TextFaint}">
+                            <TextBlock Text="查找中…" LineHeight="{DynamicResource TextLine}">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Visibility" Value="Collapsed" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding scanning}" Value="True">
+                                                <Setter Property="Visibility" Value="Visible" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                            <TextBlock TextWrapping="Wrap" LineHeight="{DynamicResource TextLine}">
+                                <Run Text="填好" /><Run Text="{Binding fields[0].name, Mode=OneWay}" /><Run Text="就會列出符合的量測程式" />
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Visibility" Value="Collapsed" />
+                                        <Style.Triggers>
+                                            <MultiDataTrigger>
+                                                <MultiDataTrigger.Conditions>
+                                                    <Condition Binding="{Binding hint}" Value="part" />
+                                                    <Condition Binding="{Binding scanning}" Value="False" />
+                                                </MultiDataTrigger.Conditions>
+                                                <Setter Property="Visibility" Value="Visible" />
+                                            </MultiDataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                            <TextBlock TextWrapping="Wrap" LineHeight="{DynamicResource TextLine}">
+                                <Run Text="{Binding search_folder, Mode=OneWay}" /><Run Text=" 裡沒有檔名含「SETUP」與「" /><Run Text="{Binding tokens_text, Mode=OneWay}" /><Run Text="」的 .iwp" />
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Visibility" Value="Collapsed" />
+                                        <Style.Triggers>
+                                            <MultiDataTrigger>
+                                                <MultiDataTrigger.Conditions>
+                                                    <Condition Binding="{Binding hint}" Value="none" />
+                                                    <Condition Binding="{Binding scanning}" Value="False" />
+                                                </MultiDataTrigger.Conditions>
+                                                <Setter Property="Visibility" Value="Visible" />
+                                            </MultiDataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                        </Grid>
+                    </Border>
+                </Grid>
+
+                <!-- 最近執行的表：上面空 16、一條細線；共用表格，工具列（搜尋、日期、N 筆、工具 › 欄位…）由它畫，篩選照它交出的字由 vw_inspec 篩；
+                     時間、量測程式之後是每一個欄位（照欄位結構，掛上來時接在量測程式後面），最後是秒與歸檔；新的在上 -->
+                <Border Grid.Row="2" Margin="0,16,0,0" BorderBrush="{DynamicResource HairLine}" BorderThickness="0,1,0,0">
+                    <hx:Table ItemsSource="{Binding recent}" Layout="{Binding recent_layout, Mode=OneWay}" core:FieldColumns.Source="{Binding columns}"
+                              KeyPath="id" Sort="time" Descending="True"
+                              Toolbar="True" Searchable="True" Query="{Binding keyword, Mode=OneWay}" QueryHint="搜尋時間、量測程式、欄位、歸檔" QueryLabel="搜尋最近執行"
+                              Dated="True" From="{Binding from, Mode=OneWay}" To="{Binding to, Mode=OneWay}" Archive="{Binding archive, Mode=OneWay}" Counted="True"
+                              LayoutChanged="Arranged" Filtered="Filtered" Retried="Filtered">
+                        <hx:Table.Style>
+                            <Style TargetType="hx:Table">
+                                <!-- 沒有列時那一行：一次都沒有跑過是還沒有執行紀錄，否則沒有符合的紀錄 -->
+                                <Setter Property="Empty" Value="沒有符合的紀錄" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding run_count}" Value="0">
+                                        <Setter Property="Empty" Value="還沒有執行紀錄" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </hx:Table.Style>
+                        <hx:Table.Columns>
+                            <hx:TableColumn Key="time" Header="時間" Path="time_text" Width="120" Mono="True" Main="True" />
+                            <hx:TableColumn Key="program" Header="量測程式" Path="program_name" Width="160" Grow="True" />
+                            <hx:TableColumn Key="secs" Header="秒" Path="seconds_text" Width="40" Number="True" />
+                            <hx:TableColumn Key="archived" Header="歸檔" Path="archive_mark" Width="104" InkPath="archive_ink" />
+                        </hx:Table.Columns>
+                    </hx:Table>
+                </Border>
+            </Grid>
+        </Grid>
+
+        <!-- 先確認再填：InSpec 問到這一欄時蓋在畫面上，確認後才填進去；Esc 不關，不跑了按停止 -->
+        <Border DataContext="{Binding confirm}" Width="400" Padding="16" HorizontalAlignment="Center" VerticalAlignment="Center"
+                AutomationProperties.Name="確認">
+            <Border.Style>
+                <Style TargetType="Border" BasedOn="{StaticResource DialogCard}">
+                    <Style.Triggers>
+                        <DataTrigger Binding="{Binding}" Value="{x:Null}">
+                            <Setter Property="Visibility" Value="Collapsed" />
+                        </DataTrigger>
+                    </Style.Triggers>
+                </Style>
+            </Border.Style>
+            <StackPanel>
+                <TextBlock FontSize="{DynamicResource Title}" LineHeight="{DynamicResource TitleLine}" FontWeight="SemiBold" TextWrapping="Wrap">
+                    <Run Text="確認" /><Run Text="{Binding name, Mode=OneWay}" />
+                </TextBlock>
+                <TextBlock Margin="0,4,0,16" Foreground="{DynamicResource TextMuted}" TextWrapping="Wrap" LineHeight="{DynamicResource TextLine}">
+                    <Run Text="InSpec 提示「" /><Run Text="{Binding prompt, Mode=OneWay}" /><Run Text="」" />
+                </TextBlock>
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0" Text="{Binding name}" MinWidth="56" Margin="0,0,12,0" Foreground="{DynamicResource TextMuted}" VerticalAlignment="Center" />
+                    <Border Grid.Column="1">
+                        <Border.Style>
+                            <Style TargetType="Border" BasedOn="{StaticResource SearchFrame}">
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding empty}" Value="True">
+                                        <Setter Property="BorderBrush" Value="{DynamicResource Danger}" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Border.Style>
+                        <TextBox x:Name="ConfirmValue" Text="{Binding value, UpdateSourceTrigger=PropertyChanged, NotifyOnSourceUpdated=True}" Style="{StaticResource SearchBox}"
+                                 PreviewKeyDown="ConfirmKeys" Binding.SourceUpdated="ConfirmTyped" AutomationProperties.Name="{Binding name}" />
+                    </Border>
+                </Grid>
+                <!-- 值是空的：原因寫在框下面 -->
+                <TextBlock Margin="68,4,0,0" Foreground="{DynamicResource Danger}" TextWrapping="Wrap" LineHeight="{DynamicResource TextLine}">
+                    <Run Text="{Binding name, Mode=OneWay}" /><Run Text="是空的，填了才能繼續" />
+                    <TextBlock.Style>
+                        <Style TargetType="TextBlock">
+                            <Setter Property="Visibility" Value="Collapsed" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding empty}" Value="True">
+                                    <Setter Property="Visibility" Value="Visible" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,16,0,0">
+                    <Button Content="確認填入" Style="{StaticResource PrimaryButton}" Click="ConfirmDone" PreviewKeyDown="ConfirmKeys" />
+                    <Button Content="停止" Style="{StaticResource PlainButton}" Margin="8,0,0,0" Click="Stop" />
+                </StackPanel>
+            </StackPanel>
+        </Border>
+
+        <!-- 跑完：這次的結果蓋在整頁上，看完按關閉（Esc 也可以） -->
+        <Grid DataContext="{Binding result}" Background="{DynamicResource Scrim}" PreviewKeyDown="ResultKeys">
+            <Grid.Style>
+                <Style TargetType="Grid">
+                    <Setter Property="Visibility" Value="Collapsed" />
+                    <Style.Triggers>
+                        <DataTrigger Binding="{Binding shown}" Value="True">
+                            <Setter Property="Visibility" Value="Visible" />
+                        </DataTrigger>
+                    </Style.Triggers>
+                </Style>
+            </Grid.Style>
+            <Border Style="{StaticResource DialogCard}" Width="560" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="16,32">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <Grid Grid.Row="0" MinHeight="36" Margin="16,12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <!-- 歸檔了是綠勾，沒有歸檔或開不了是紅色警示 -->
+                        <ContentControl Grid.Column="0" ContentTemplate="{StaticResource LucideIcon14}" Margin="0,0,8,0" VerticalAlignment="Center" Focusable="False">
+                            <ContentControl.Style>
+                                <Style TargetType="ContentControl">
+                                    <Setter Property="Content" Value="{StaticResource GlyphAlert}" />
+                                    <Setter Property="Foreground" Value="{DynamicResource Danger}" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding archived}" Value="True">
+                                            <Setter Property="Content" Value="{StaticResource GlyphCheck}" />
+                                            <Setter Property="Foreground" Value="{DynamicResource Success}" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </ContentControl.Style>
+                        </ContentControl>
+                        <TextBlock Grid.Column="1" Text="{Binding title}" FontSize="{DynamicResource Title}" LineHeight="{DynamicResource TitleLine}" FontWeight="SemiBold"
+                                   VerticalAlignment="Center" TextWrapping="Wrap" />
+                        <TextBlock Grid.Column="2" Text="{Binding elapsed_text}" FontFamily="{DynamicResource MonoFont}" Foreground="{DynamicResource TextMuted}"
+                                   VerticalAlignment="Center" Margin="12,0,0,0" />
+                    </Grid>
+
+                    <!-- 跑了才有的每一列：檔案、時間、每一個欄位填了什麼、備註；InSpec 中途被關掉只有原因、時間；太長就捲 -->
+                    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+                        <StackPanel>
+                            <StackPanel.Style>
+                                <Style TargetType="StackPanel">
+                                    <Setter Property="Visibility" Value="Collapsed" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding ran}" Value="True">
+                                            <Setter Property="Visibility" Value="Visible" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </StackPanel.Style>
+                            <Border>
+                                <Border.Style>
+                                    <Style TargetType="Border" BasedOn="{StaticResource FactRow}">
+                                        <Setter Property="Visibility" Value="Collapsed" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding aborted}" Value="True">
+                                                <Setter Property="Visibility" Value="Visible" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Border.Style>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="88" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="原因" Style="{StaticResource FactLabel}" />
+                                    <TextBlock Text="{Binding note}" Style="{StaticResource FactValue}" />
+                                </Grid>
+                            </Border>
+                            <Border>
+                                <Border.Style>
+                                    <Style TargetType="Border" BasedOn="{StaticResource FactRow}">
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding aborted}" Value="True">
+                                                <Setter Property="Visibility" Value="Collapsed" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Border.Style>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="88" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="檔案" Style="{StaticResource FactLabel}" />
+                                    <TextBlock Text="{Binding archive_text}" Style="{StaticResource FactValue}" />
+                                </Grid>
+                            </Border>
+                            <Border Style="{StaticResource FactRow}">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="88" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="時間" Style="{StaticResource FactLabel}" />
+                                    <TextBlock Text="{Binding started_text}" Style="{StaticResource FactValue}" />
+                                </Grid>
+                            </Border>
+                            <ItemsControl ItemsSource="{Binding prompts}" Focusable="False">
+                                <ItemsControl.Style>
+                                    <Style TargetType="ItemsControl">
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding aborted}" Value="True">
+                                                <Setter Property="Visibility" Value="Collapsed" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </ItemsControl.Style>
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Border Style="{StaticResource FactRow}">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="88" />
+                                                    <ColumnDefinition Width="*" />
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Text="{Binding name}" Style="{StaticResource FactLabel}" />
+                                                <TextBlock Text="{Binding value_text}" Style="{StaticResource FactValue}" />
+                                            </Grid>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                            <Border>
+                                <Border.Style>
+                                    <Style TargetType="Border" BasedOn="{StaticResource FactRow}">
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding note}" Value="{x:Null}">
+                                                <Setter Property="Visibility" Value="Collapsed" />
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding aborted}" Value="True">
+                                                <Setter Property="Visibility" Value="Collapsed" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Border.Style>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="88" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="備註" Style="{StaticResource FactLabel}" />
+                                    <TextBlock Text="{Binding note}" Style="{StaticResource FactValue}" />
+                                </Grid>
+                            </Border>
+                        </StackPanel>
+                    </ScrollViewer>
+
+                    <Border Grid.Row="2" BorderBrush="{DynamicResource HairLine}" BorderThickness="0,1,0,0" Padding="16,8" MinHeight="48">
+                        <Button x:Name="CloseButton" Content="關閉" Style="{StaticResource PlainButton}" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                Click="CloseResult" />
+                    </Border>
+                </Grid>
+            </Border>
+        </Grid>
+    </Grid>
+</UserControl>
