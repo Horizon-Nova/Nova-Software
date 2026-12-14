@@ -176,6 +176,9 @@ public class VncscpLogic(VncscpStore store, ISecrets secrets, IArchiveReader arc
         batch.total_kb = $"{summary.run_total_kb}";
         batch.at = $"{summary.run_at}";
 
+        // 畫面綁的還是同一個 Batch：值換了要它重讀那一行，不然停在上一次的字
+        batch.Refresh();
+
         return new Board
         {
             // 畫面上打的，照原樣帶回去

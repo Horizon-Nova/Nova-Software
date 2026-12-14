@@ -858,7 +858,10 @@ internal static class Native
         {
             var info = new int[] { percent > 0 ? 0x1 | 0x4 : 0, percent * 100 };
             var done = job != IntPtr.Zero && SetInformationJobObject(job, 15, info, 8);
-            return done ? string.Empty : new Win32Exception(Marshal.GetLastWin32Error()).Message;
+            var error = Marshal.GetLastWin32Error();
+
+            // 關掉上限時，從來沒開過上限的工作物件 Windows 回「參數錯誤」（87）：本來就沒有上限，算做到（2026-12-14 VM 實測）
+            return done || (job != IntPtr.Zero && percent == 0 && error == 87) ? string.Empty : new Win32Exception(error).Message;
         }
 
         /// <summary>放掉工作物件的代碼（裡面的程序還在跑時它不會消失，上限照設的）</summary>

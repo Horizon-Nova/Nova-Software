@@ -55,14 +55,16 @@ public static class Device
         return string.Join(" ", new[] { name, display }.Where(one => one.Length > 0)) + (number.Length > 0 ? $"（{number}）" : string.Empty);
     }
 
-    /// <summary>這台電腦的資料庫照哪一版的結構建的：安裝檔建表時寫在 ProgramData\HelixStudio\db\{版本}\database.txt；開發電腦沒有這個檔是破折號</summary>
+    /// <summary>這台電腦的資料庫照哪一版的結構建的：安裝檔建表時寫在 ProgramData\HelixStudio\db\{版本}\database.txt；開發電腦沒有這個檔是破折號。
+    /// 那個資料夾放著資料庫的密碼，只有系統管理員讀得到：平台不是用系統管理員開的時候讀不進去，也是破折號（不讓匯出日誌整個做不成）</summary>
     public static string Schema()
     {
         var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "HelixStudio", "db");
+        var skip = new System.IO.EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true };
 
         return new[] { root }
             .Where(Directory.Exists)
-            .SelectMany(one => Directory.GetFiles(one, "database.txt", SearchOption.AllDirectories))
+            .SelectMany(one => Directory.GetFiles(one, "database.txt", skip))
             .Select(one => File.ReadAllText(one).Trim())
             .Where(one => one.Length > 0)
             .DefaultIfEmpty("—")

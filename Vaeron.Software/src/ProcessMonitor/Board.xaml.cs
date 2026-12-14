@@ -162,14 +162,21 @@ public partial class Board : UserControl, IData, IShow, IActions, ILogs
         }
 
         measuring = true;
-        do
-        {
-            again = false;
-            await Draw(() => service?.LoadMeasured());
-        }
-        while (again);
 
-        measuring = false;
+        // 量到一半出錯（例：資料庫停了）照樣丟給平台掛通知，但一定收掉「正在量」：下一個 Windows 通知來時接著量，不停在那一刻
+        try
+        {
+            do
+            {
+                again = false;
+                await Draw(() => service?.LoadMeasured());
+            }
+            while (again);
+        }
+        finally
+        {
+            measuring = false;
+        }
     }
 
     #endregion

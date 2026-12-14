@@ -10,7 +10,7 @@ WITH ask AS (
     SELECT lower(btrim(coalesce(a ->> 'word', ''))) AS word,
            nullif(a ->> 'from', '')::date AS lo,
            nullif(a ->> 'to', '')::date AS hi,
-           a -> 'only' AS only
+           CASE WHEN jsonb_typeof(a -> 'only') = 'array' THEN a -> 'only' END AS only
       FROM (SELECT coalesce(nullif(current_setting('event_log.ask', true), '')::jsonb, '{}'::jsonb) AS a) AS one),
 logs AS (
     -- event_log 還在表裡的與這一次交進來的封存列（還在表裡的不接第二次）

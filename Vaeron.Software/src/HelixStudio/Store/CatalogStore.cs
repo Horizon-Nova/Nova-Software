@@ -36,7 +36,7 @@ public class CatalogStore
     /// <param name="picked">工具目錄選中的那一支；沒選是空字串</param>
     public List<vw_catalog> QueryItems(string keyword, string picked)
     {
-        var ask = JsonSerializer.Serialize(new { word = keyword, pick = picked });
+        var ask = JsonSerializer.Serialize(new AskItem { word = keyword, pick = picked });
 
         using var scope = Db.Database.BeginTransaction();
 
@@ -125,4 +125,14 @@ public class CatalogStore
         homes.ToList().ForEach(Package.Delete);
 
     #endregion
+
+    /// <summary>交給 vw_catalog 的那一份（catalog.ask）：有名字的型別，不用匿名型別（混淆後匿名型別的建構子參數沒有名字，序列化會被擋下來）</summary>
+    public class AskItem
+    {
+        /// <summary>搜尋框或指令面板打的字</summary>
+        public string word { get; set; } = string.Empty;
+
+        /// <summary>工具目錄選中的那一支；沒選是空字串</summary>
+        public string pick { get; set; } = string.Empty;
+    }
 }

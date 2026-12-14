@@ -45,7 +45,7 @@ public class LogStore
     /// <param name="only">只要這幾筆（row_key）：匯出時是畫面上列著的那幾筆，匯出完重讀時是寫進檔的那幾筆；null 是不限</param>
     public List<vw_event_log> QueryItems(string keyword, DateOnly? from, DateOnly? to, ArchiveRead archived, string column, bool desc, IReadOnlyCollection<string>? only)
     {
-        var ask = JsonSerializer.Serialize(new { word = keyword, from = from?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), to = to?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), only });
+        var ask = JsonSerializer.Serialize(new AskItem { word = keyword, from = from?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), to = to?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), only = only });
 
         using var scope = Db.Database.BeginTransaction();
 
@@ -112,4 +112,20 @@ public class LogStore
         File.WriteAllText(path, string.Concat(sheet.Select(row => string.Join(",", row.Select(cell => $"\"{cell.Replace("\"", "\"\"")}\"")) + "\r\n")), new UTF8Encoding(true));
 
     #endregion
+
+    /// <summary>交給 vw_event_log 的那一份（event_log.ask）：有名字的型別，不用匿名型別（混淆後匿名型別的建構子參數沒有名字，序列化會被擋下來）</summary>
+    public class AskItem
+    {
+        /// <summary>搜尋框打的字</summary>
+        public string word { get; set; } = string.Empty;
+
+        /// <summary>開始日期 yyyy-MM-dd；不限是 null</summary>
+        public string? from { get; set; }
+
+        /// <summary>結束日期 yyyy-MM-dd（含那一天）；不限是 null</summary>
+        public string? to { get; set; }
+
+        /// <summary>只要這幾筆（row_key）；null 是不限</summary>
+        public IReadOnlyCollection<string>? only { get; set; }
+    }
 }
