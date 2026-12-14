@@ -28,7 +28,7 @@ public partial class vw_catalog
     /// <summary>[tool][rail][autostart] 裝著的那一次匯入的流水號；[named] 那一次匯入的流水號；[deed] catalog 那一列的流水號</summary>
     public int? id { get; set; }
 
-    /// <summary>[tool][rail][autostart][change][step][named][deed] 工具代碼；[palette] 按下去開的那一支工具，動作是空的</summary>
+    /// <summary>[tool][rail][autostart][change][step][named][deed] 工具代碼；[palette] 按下去開的那一支工具，動作是空的；[total] 工具目錄選中的那一支（交進來的還在清單裡就是它，不在了是清單第一支；清單是空的是空值）</summary>
     [Column(TypeName = "character varying")]
     public string? tool_no { get; set; }
 
@@ -111,10 +111,10 @@ public partial class vw_catalog
     /// <summary>[tool][rail] 最後一次開啟的時刻；沒開過是空值（設定的使用紀錄照它排）</summary>
     public DateTime? last_open_at { get; set; }
 
-    /// <summary>[tool] 選中的那一支：交進來選中的還在這一次搜到的清單裡就是它，不在了是清單第一支</summary>
+    /// <summary>[tool] 選中的那一支：交進來選中的還在這一次搜到的清單裡就是它，不在了是清單第一支；[rail] 側欄落在這一格：代碼就是交進來的 pick（外框交的是現在那一頁）</summary>
     public bool? chosen { get; set; }
 
-    /// <summary>[tool] 清單上的第幾列，從 0 起算；[palette] 按得下去的第幾列，從 0 起算（上下鍵照它停）</summary>
+    /// <summary>[tool] 清單上的第幾列，從 0 起算；[total] 選中那一支在清單上的第幾列（清單是空的是空值）；[palette] 按得下去的第幾列，從 0 起算（上下鍵照它停）</summary>
     public int? seat { get; set; }
 
     /// <summary>[total] 裝著的工具支數</summary>

@@ -20,7 +20,7 @@ public class ArchiveStore
 
     /// <summary>封存讀得到的每一列：整份、該封存的月份、每一個封存檔</summary>
     private IQueryable<vw_archive> ValidRows() =>
-        Db.vw_archives.AsNoTracking();
+        Db.vw_archives.AsNoTracking().OrderByDescending(row => row.type).ThenBy(row => row.sort);
 
     #endregion
 

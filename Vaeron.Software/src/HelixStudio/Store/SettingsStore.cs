@@ -18,16 +18,16 @@ public class SettingsStore
 
     /// <summary>設定讀得到的每一列：左邊、每一節、每一項設定、選項、有設定畫面的工具、使用紀錄、整份的狀態</summary>
     private IQueryable<vw_setting> ValidRows() =>
-        Db.vw_settings.AsNoTracking();
+        Db.vw_settings.AsNoTracking().OrderBy(row => row.sort).ThenBy(row => row.type);
 
     #endregion
 
     #region 專用查詢方法
 
-    /// <summary>單一：每一項設定、每一個選項、每一張表格的版面、整份的狀態，與代碼完全相同的那一支有設定畫面的工具（沒打字、沒選）</summary>
+    /// <summary>單一：每一項設定、每一個選項、跟建議值不一樣的每一項、還沒有建議值的資料夾、每一張表格的版面、整份的狀態，與代碼完全相同的那一支有設定畫面的工具（沒打字、沒選）</summary>
     /// <param name="toolNo">那一支工具的代碼；空字串就只有設定</param>
     public List<vw_setting> QueryItem(string toolNo) =>
-        [.. ValidRows().Where(row => row.type == "setting" || row.type == "option" || row.type == "layout" || row.type == "state" || (row.type == "tool" && row.tool_no == toolNo))];
+        [.. ValidRows().Where(row => row.type == "setting" || row.type == "option" || row.type == "moved" || row.type == "blank" || row.type == "layout" || row.type == "state" || (row.type == "tool" && row.tool_no == toolNo))];
 
     /// <summary>列表：照畫面上的狀態（打的字、選中的節、收起的分類、工具自己的設定畫面搜到幾項）由 vw_setting 篩好、算好的每一列</summary>
     /// <remarks>「已封存」那一行要看封存資料夾裡有哪些檔：資料夾的樣子在同一個交易裡交給資料庫（set_config('archive.ask', …)），vw_setting 照 vw_archive 寫好。</remarks>

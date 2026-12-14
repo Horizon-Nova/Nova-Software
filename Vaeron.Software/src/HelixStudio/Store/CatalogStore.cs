@@ -20,7 +20,7 @@ public class CatalogStore
 
     /// <summary>工具目錄讀得到的每一列：總數、每一支裝著的工具、側欄、更新日誌、操作說明、指令面板</summary>
     private IQueryable<vw_catalog> ValidRows() =>
-        Db.vw_catalogs.AsNoTracking();
+        Db.vw_catalogs.AsNoTracking().OrderBy(row => row.type).ThenBy(row => row.sort);
 
     #endregion
 

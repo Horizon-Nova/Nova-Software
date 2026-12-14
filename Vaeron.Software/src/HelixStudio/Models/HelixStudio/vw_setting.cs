@@ -21,7 +21,7 @@ namespace Models.HelixStudio;
 [Keyless]
 public partial class vw_setting
 {
-    /// <summary>nav＝左邊的一列；section＝一節；setting＝一項設定；option＝一個選項；tool＝一支有設定畫面的工具；pane＝看著的那一支工具；ledgerhead＝使用紀錄的開頭；ledger＝一支工具的使用紀錄；layout＝一張表格的版面；state＝整份設定的狀態；deed＝一次改設定、解鎖或鎖定</summary>
+    /// <summary>nav＝左邊的一列；section＝一節；setting＝一項設定；option＝一個選項；tool＝一支有設定畫面的工具；pane＝看著的那一支工具；ledgerhead＝使用紀錄的開頭；ledger＝一支工具的使用紀錄；moved＝跟建議值不一樣的一項；blank＝還沒有建議值的資料夾；layout＝一張表格的版面；state＝整份設定的狀態；deed＝一次改設定、解鎖或鎖定</summary>
     [Column(TypeName = "character varying")]
     public string? type { get; set; }
 
@@ -33,11 +33,11 @@ public partial class vw_setting
     [Column(TypeName = "character varying")]
     public string? section { get; set; }
 
-    /// <summary>[setting][option][deed] 哪一項（見 setting.setting_key）；version 是只看的版本、archived 是只看的已封存；[layout] 哪一張表</summary>
+    /// <summary>[setting][option][moved][blank][deed] 哪一項（見 setting.setting_key）；version 是只看的版本、archived 是只看的已封存；[layout] 哪一張表</summary>
     [Column(TypeName = "character varying")]
     public string? setting_key { get; set; }
 
-    /// <summary>[setting] 長什麼樣：toggle 開關、choice 選項、path 資料夾、info 只看；[nav] 哪一種列：area 分類、section 一節、tool 一支工具</summary>
+    /// <summary>[setting][moved][blank] 長什麼樣：toggle 開關、choice 選項、path 資料夾、info 只看；[nav] 哪一種列：area 分類、section 一節、tool 一支工具</summary>
     [Column(TypeName = "character varying")]
     public string? kind { get; set; }
 
@@ -83,13 +83,13 @@ public partial class vw_setting
     [Column(TypeName = "character varying")]
     public string? path { get; set; }
 
-    /// <summary>[setting] 開關類資訊部建議的值；「回復建議值」照它改回去</summary>
+    /// <summary>[setting][moved] 開關類資訊部建議的值；「回復建議值」照它改回去</summary>
     public bool? fallback_enabled { get; set; }
 
-    /// <summary>[setting] 數字類資訊部建議的值</summary>
+    /// <summary>[setting][moved] 數字類資訊部建議的值</summary>
     public int? fallback_number { get; set; }
 
-    /// <summary>[setting] 路徑類資訊部建議的值；這台電腦第一次開平台前是空的</summary>
+    /// <summary>[setting][moved] 路徑類資訊部建議的值；這台電腦第一次開平台前是空的</summary>
     [Column(TypeName = "character varying")]
     public string? fallback_path { get; set; }
 
@@ -165,7 +165,7 @@ public partial class vw_setting
     /// <summary>[nav] 選中的那一節或那一支工具</summary>
     public bool? chosen { get; set; }
 
-    /// <summary>[nav] 那一支工具的設定解開著：換成打開的鎖頭與到幾點</summary>
+    /// <summary>[nav] 那一支工具的設定解開著：換成打開的鎖頭與到幾點；[tool][pane] 設定還開著（鎖定鈕寫得進去）</summary>
     public bool? open { get; set; }
 
     /// <summary>[state] 「N 項設定」的 N：平台這一次搜到的幾項，看工具時加上交進來它自己的設定畫面搜到的幾項</summary>
