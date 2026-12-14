@@ -139,9 +139,10 @@ writes AS (
      WHERE w.type = 'write'
 ),
 acts AS (
-    -- 每一筆寫入之後的事：寫進哪一個歸檔檔、按了不歸檔、都找不到、操作員最後一次改的料號（選檔就是檔名 {料號}_{批號}.txt 的料號）、打的或選的路徑
+    -- 每一筆寫入之後的事：寫進哪一個歸檔檔、按了不歸檔、都寫不進去、最後一次落地時寫不進去的檔系統回報的原文、操作員最後一次改的料號（選檔就是檔名 {料號}_{批號}.txt 的料號）、打的或選的路徑
     SELECT e.ref_id AS write_id,
            (array_agg(e.path ORDER BY e.id DESC) FILTER (WHERE e.type = 'archive'))[1] AS archive,
+           (array_agg(e.message ORDER BY e.id DESC) FILTER (WHERE e.type IN ('archive', 'miss')))[1] AS refused,
            bool_or(e.type = 'skip') AS skipped,
            max(e.id) FILTER (WHERE e.type = 'miss') AS miss_id,
            max(e.id) FILTER (WHERE e.type IN ('part', 'path', 'pick')) AS edit_id,
@@ -175,7 +176,7 @@ facts AS (
            w.export, w.at AS written_at,
            coalesce(n.absent, false) AS absent, n.finish_id, n.stopped_at IS NOT NULL AS stopped, n.aborted_at, coalesce(n.lost, false) AS lost, n.alerts,
            coalesce(n.finished_at, n.stopped_at, n.aborted_at) AS ended_at,
-           k.archive, coalesce(k.skipped, false) AS skipped, k.miss_id, k.edit_id, coalesce(k.manual, false) AS manual, k.typed,
+           k.archive, k.refused, coalesce(k.skipped, false) AS skipped, k.miss_id, k.edit_id, coalesce(k.manual, false) AS manual, k.typed,
            v.field_values, v.part, v.lot, v.press, v.lack,
            coalesce(k.part, v.part) AS manual_part,
            p.log_folder, p.backup_folder, p.input_file, p.show_result
@@ -259,8 +260,8 @@ told AS (
                           CASE WHEN s.finish_id IS NOT NULL AND s.write_id IS NULL THEN 'InSpec 跑完了，但匯出是空的（程式裡沒有設定要匯出的項目），沒有歸檔。' END,
                           CASE WHEN s.finish_id IS NOT NULL AND s.write_id IS NOT NULL AND s.archive IS NULL AND s.relative = ''
                                THEN coalesce('沒有' || s.lack || '，沒有歸檔。', '組不出歸檔路徑，沒有歸檔。') END,
-                          CASE WHEN NOT s.manual AND s.archive IS NOT NULL AND s.archive = s.spare AND s.main <> '' AND s.main <> s.spare THEN '主要路徑找不到，改寫到備份路徑。' END,
-                          CASE WHEN s.miss_id IS NOT NULL AND s.archive IS NULL THEN '系統紀錄資料夾與備份輸出路徑都找不到，沒有歸檔。' END,
+                          CASE WHEN NOT s.manual AND s.archive IS NOT NULL AND s.archive = s.spare AND s.main <> '' AND s.main <> s.spare THEN '系統紀錄資料夾寫不進去，改寫到備份輸出路徑。' END,
+                          CASE WHEN s.miss_id IS NOT NULL AND s.archive IS NULL THEN '系統紀錄資料夾與備份輸出路徑都寫不進去，沒有歸檔。' END,
                           CASE WHEN s.finish_id IS NOT NULL AND s.archive IS NULL AND s.miss_id IS NULL AND inspec.inspec_overlong(s.main) THEN '路徑裡有一層超過 Windows 的 255 字上限，沒有歸檔：' || s.main END,
                           CASE WHEN s.alerts IS NOT NULL THEN 'InSpec 訊息：' || s.alerts END), '') END AS note) AS t
 ),
@@ -314,9 +315,10 @@ held AS (
        AND e.ref_id IN (SELECT w.id FROM live_writes AS w)
 ),
 bar AS (
-    -- 條碼框的字：前後的空白與開頭的 | 去掉；含 _ 就擋下（每一欄清空），沒擋下就以 | 分段、每一段去掉前後的空白
+    -- 條碼框的字：前後的空白與開頭的 | 去掉；含 _ 就擋下（每一欄清空），沒擋下就以 | 分段、每一段去掉前後的空白；
+    -- 畫面上現在擋不擋：照條碼填欄位時看這一次的條碼，條碼跟著欄位時不擋，照畫面時維持畫面上的
     SELECT b.cut,
-           strpos(b.cut, '_') > 0 AS bad,
+           CASE q.mode WHEN 'barcode' THEN strpos(b.cut, '_') > 0 WHEN 'fields' THEN false ELSE q.blocked END AS blocked,
            CASE WHEN strpos(b.cut, '_') > 0 OR b.cut = '' THEN '{}'::text[]
                 ELSE ARRAY(SELECT inspec.inspec_trim(p.piece) FROM unnest(string_to_array(b.cut, '|')) WITH ORDINALITY AS p(piece, n) ORDER BY p.n) END AS parts
       FROM q
@@ -533,7 +535,8 @@ out AS (
                'recent_layout', o.recent_layout,
                'barcode', CASE q.mode WHEN 'fields' THEN coalesce('|' || nullif(rtrim((SELECT string_agg(inspec.inspec_trim(v.value), '|' ORDER BY v.position) FROM vals AS v), '|'), ''), '')
                                       ELSE q.barcode END,
-               'blocked', CASE q.mode WHEN 'barcode' THEN b.bad WHEN 'fields' THEN false ELSE q.blocked END,
+               'blocked', b.blocked,
+               'barcode_fault', CASE WHEN b.blocked THEN '條碼裡有不允許的字元「_」，沒有填入欄位。' END,
                'hint', CASE WHEN t.upper = '' THEN 'part' WHEN NOT EXISTS (SELECT 1 FROM hits) THEN 'none' ELSE '' END,
                'tokens_text', CASE WHEN t.upper = '' THEN '' WHEN t.normal = t.upper THEN t.upper ELSE t.upper || '」或「' || t.normal END,
                'chosen_at', (SELECT p.at FROM picked AS p),
@@ -605,7 +608,7 @@ out AS (
        AND (q.to_day IS NULL OR s.day <= q.to_day)
        AND (q.word = '' OR strpos(s.search_key, q.word) > 0)
     UNION ALL
-    -- run：照編號看的那一次執行（或寫入是這一筆的那一次、InSpec 自己寫入的那一筆）：副本、自動歸檔寫去哪裡、量測程式上方那一行、在歸檔視窗改存到備份的原因
+    -- run：照編號看的那一次執行（或寫入是這一筆的那一次、InSpec 自己寫入的那一筆）：副本、自動歸檔寫去哪裡、量測程式上方那一行、記進日誌的那一句、在歸檔視窗改存到備份的原因
     SELECT 'run', s.id, 0,
            jsonb_build_object('write_id', s.write_id, 'stopped', s.stopped,
                               'copy_path', CASE WHEN s.run_id IS NOT NULL THEN inspec.inspec_join(regexp_replace(inspec.inspec_trim(s.input_file), '[\\/][^\\/]*$', ''), 'run_' || s.run_id || '.iwp') END,
@@ -613,6 +616,7 @@ out AS (
                               'archiving', s.write_id IS NOT NULL AND NOT s.stopped AND cardinality(s.auto_targets) > 0,
                               'kind', CASE WHEN s.archive IS NOT NULL THEN 'success' ELSE 'error' END,
                               'status_text', s.status_text, 'archived', s.archive IS NOT NULL,
+                              'fault', nullif(concat_ws(' ', s.status_text, s.refused), ''),
                               'saved_note', s.saved_note, 'finished', s.saved_note IS NOT NULL AND w.total = 0,
                               'pending_count', w.total)
       FROM told AS s
@@ -621,9 +625,10 @@ out AS (
      WHERE q.id <> 0
        AND (s.id = q.id OR s.write_id = q.id)
     UNION ALL
-    -- result：那一次跑完要蓋上的結果（按了停止不蓋；沒歸檔一定蓋，歸檔了照「跑完顯示結果」）
+    -- result：那一次跑完要蓋上的結果（按了停止不蓋；沒歸檔一定蓋，歸檔了照「跑完顯示結果」），與左下角勾選框現在勾著沒有
     SELECT 'result', s.id, 0,
            jsonb_build_object('archived', s.archive IS NOT NULL,
+                              'enabled', s.show_result,
                               'title', CASE WHEN s.archive IS NOT NULL THEN '已歸檔' ELSE '沒有歸檔' END,
                               'elapsed_text', coalesce(s.seconds || ' 秒', ''),
                               'archive_text', coalesce(s.archive, '—'),
@@ -761,6 +766,7 @@ SELECT (o.type)::character varying(7) AS type,
        (o.j ->> 'recent_layout')::text AS recent_layout,
        (o.j ->> 'barcode')::text AS barcode,
        (o.j ->> 'blocked')::boolean AS blocked,
+       (o.j ->> 'barcode_fault')::text AS barcode_fault,
        (o.j ->> 'hint')::character varying(4) AS hint,
        (o.j ->> 'tokens_text')::text AS tokens_text,
        (o.j ->> 'chosen_at')::integer AS chosen_at,
@@ -793,7 +799,7 @@ COMMENT ON COLUMN inspec.vw_inspec.ref_id IS '[prompt] 哪一次執行；[pendin
 
 COMMENT ON COLUMN inspec.vw_inspec.setting_key IS '[setting] 哪一項（見 inspec.setting_key）；[find] 設定代碼（欄位結構是 fields）或群組代碼（paths、barcode、fields）';
 
-COMMENT ON COLUMN inspec.vw_inspec.enabled IS '[setting] 開關類的值（showResult）';
+COMMENT ON COLUMN inspec.vw_inspec.enabled IS '[setting] 開關類的值（showResult）；[result] 「跑完顯示結果」現在開著沒有（結果左下角的勾選框照它勾）';
 
 COMMENT ON COLUMN inspec.vw_inspec.number IS '[setting] 數字類的值：interval 條碼解析間隔（毫秒）、leftWidth 量測頁左欄寬 px';
 
@@ -879,7 +885,7 @@ COMMENT ON COLUMN inspec.vw_inspec.target IS '[pending] 歸檔視窗的路徑：
 
 COMMENT ON COLUMN inspec.vw_inspec.part IS '[pending] 歸檔視窗的料號：操作員最後一次改的或選檔帶出的，沒有就是這一筆的料號';
 
-COMMENT ON COLUMN inspec.vw_inspec.fault IS '[pending] 歸檔視窗寫不成的原因（路徑是空的、有一層超過上限、上一次找不到磁碟而且之後沒改過），沒有是空的；[state] 執行開不了的原因（「直接填」的欄位空著、量測程式不在或是空的），交了要執行的量測程式才有';
+COMMENT ON COLUMN inspec.vw_inspec.fault IS '[pending] 歸檔視窗寫不成的原因（路徑是空的、有一層超過上限、上一次找不到磁碟而且之後沒改過），沒有是空的；[state] 執行開不了的原因（「直接填」的欄位空著、量測程式不在或是空的），交了要執行的量測程式才有；[run] 這一次記進日誌的那一句：量測程式上方那一行，後面接上落地時寫不進去的每一個檔系統回報的原文';
 
 COMMENT ON COLUMN inspec.vw_inspec.same IS '[pending] 這一筆就是歸檔視窗上現在那一筆：畫面上打的路徑、料號留著';
 
@@ -904,6 +910,8 @@ COMMENT ON COLUMN inspec.vw_inspec.recent_layout IS '[state] 最近執行那張�
 COMMENT ON COLUMN inspec.vw_inspec.barcode IS '[state] 條碼框的字：照條碼填欄位、照畫面時是條碼框原樣；條碼跟著欄位時是每一格的值以 | 接起來（前面加 |，後面沒填的不補，全空是空字串）';
 
 COMMENT ON COLUMN inspec.vw_inspec.blocked IS '[state] 條碼含不允許的字元 _，擋下（每一欄清空）';
+
+COMMENT ON COLUMN inspec.vw_inspec.barcode_fault IS '[state] 條碼擋下時寫在條碼下面的那一句（條碼含 _）；沒擋下是空的';
 
 COMMENT ON COLUMN inspec.vw_inspec.hint IS '[state] 量測程式清單是空的為什麼：part 第一個欄位還沒有值、none 搜尋資料夾裡沒有符合的檔、空字串有結果';
 

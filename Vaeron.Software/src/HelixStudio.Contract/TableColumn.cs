@@ -73,6 +73,16 @@ public class TableColumn
     /// <summary>格子可以直接打字：一直有框，空著時寫 <see cref="Placeholder"/>；按 Enter 或離開時寫回 <see cref="Path"/> 並發出 <see cref="Table.Edited"/>；按 Esc 還原；照這一欄排時照格子現在的值排</summary>
     public bool Edit { get; set; }
 
+    /// <summary>可以打字的格子平常像一般的字（沒有框、透明底），滑鼠移上去疊一層、點進去才出現框；字的位置跟不能打字的格子一樣（整張表每一格都能直接改時用，才不會整面都是框）</summary>
+    public bool Quiet { get; set; }
+
+    /// <summary>可以打字的格子打的是秘密（例：密碼）：格子裡只有圓點，表格不知道也不顯示原本的內容。<see cref="Path"/> 是「設了沒」（true 寫八個圓點，false 寫 <see cref="Placeholder"/>）；
+    /// 點進去是空的（寫 <see cref="Typing"/>），有打字才在 Enter 或離開時發出 <see cref="Table.Edited"/>（<see cref="Table.Act.Text"/> 是打的字，不寫回資料列）；沒打字就不動</summary>
+    public bool Secret { get; set; }
+
+    /// <summary>秘密的格子點進去、還沒打字時寫的範例（例：新的密碼）</summary>
+    public string Typing { get; set; } = string.Empty;
+
     /// <summary>可以打字的格子這一列暫時不能打（true）；連結格這一列暫時不能按（true，字轉灰）</summary>
     public string OffPath { get; set; } = string.Empty;
 

@@ -94,6 +94,25 @@ public class InspecStore(string connection)
         return new InspecLogic.InputFile { Content = reader.ReadToEnd(), At = File.GetLastWriteTimeUtc(path) };
     }
 
+    /// <summary>InSpec 寫入的檔現在清不清得掉：別的程式開著它寫、或開著不讓別人寫時清不掉，回系統回報的原文；清得掉（或還不在）是 null</summary>
+    /// <remarks>只試著照清空時的開法開一次就關，不動內容。</remarks>
+    /// <param name="path">InSpec 寫入的檔</param>
+    public string? QueryHeld(string path)
+    {
+        if (!File.Exists(path)) return null;
+
+        try
+        {
+            using var probe = new FileStream(path, FileMode.Open, FileAccess.Write, FileShare.Read);
+
+            return null;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return error.Message;
+        }
+    }
+
     #endregion
 
     #region 基本 CRUD 操作
@@ -137,24 +156,34 @@ public class InspecStore(string connection)
         InsertBlankInput(input);
     }
 
-    /// <summary>歸檔檔落地：照先後第一個所在的磁碟或網路資料夾找得到的，附加這一筆內容（新檔寫 UTF-16LE 加 BOM）；回寫進去的那一個，都找不到是 null</summary>
-    /// <remarks>寫不進去（沒有權限、被鎖住）不吞掉，交給平台記進 event_log。</remarks>
+    /// <summary>歸檔檔落地：照先後寫進第一個寫得進去的，附加這一筆內容（新檔寫 UTF-16LE 加 BOM）；回寫進去的那一個（都寫不進去是 null），與前面每一個寫不進去的檔系統回報的原文</summary>
+    /// <remarks>寫不進去（磁碟或網路資料夾不在、沒有權限、被鎖住）就換下一個，不丟出去：原文交回，由 Logic 記在那一筆底下。</remarks>
     /// <param name="targets">可以寫的歸檔檔，照先後</param>
     /// <param name="content">要附加的內容</param>
-    public string? InsertArchive(IReadOnlyList<string> targets, string content)
+    public InspecLogic.ArchivedFile InsertArchive(IReadOnlyList<string> targets, string content)
     {
-        var target = targets.FirstOrDefault(one => Path.GetPathRoot(Path.GetFullPath(one)) is { Length: > 0 } root && Directory.Exists(root));
+        var refused = new List<string>();
 
-        if (target is null) return null;
+        foreach (var target in targets)
+        {
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(target))!);
 
-        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(target))!);
+                var fresh = !File.Exists(target) || new FileInfo(target).Length == 0;
+                using var stream = new FileStream(target, FileMode.Append, FileAccess.Write, FileShare.Read);
+                var bytes = (fresh ? Encoding.Unicode.GetPreamble() : []).Concat(Encoding.Unicode.GetBytes(content)).ToArray();
+                stream.Write(bytes, 0, bytes.Length);
 
-        var fresh = !File.Exists(target) || new FileInfo(target).Length == 0;
-        using var stream = new FileStream(target, FileMode.Append, FileAccess.Write, FileShare.Read);
-        var bytes = (fresh ? Encoding.Unicode.GetPreamble() : []).Concat(Encoding.Unicode.GetBytes(content)).ToArray();
-        stream.Write(bytes, 0, bytes.Length);
+                return new InspecLogic.ArchivedFile { Path = target, Refused = refused.Count > 0 ? string.Join("；", refused) : null };
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                refused.Add(error.Message);
+            }
+        }
 
-        return target;
+        return new InspecLogic.ArchivedFile { Refused = refused.Count > 0 ? string.Join("；", refused) : null };
     }
 
     #endregion

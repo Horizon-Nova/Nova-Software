@@ -21,52 +21,51 @@ namespace Models.HelixStudio;
 [Keyless]
 public partial class vw_vncscp
 {
-    /// <summary>source＝現在的來源；file＝那一次讀到的一個檔；machine＝一台機台；event＝一次送出或測試；pick＝右邊選到的那一筆；cause＝它的一條可能原因；arrival＝它是送出時的一個檔；summary＝總數、勾選、能不能送與測、上次送的、最後一批與正在跑的那一批、正在改的遠端路徑、新增機台那一列；browse＝機台上的資料夾正在看的那一個；crumb＝它的位置的一段；entry＝它裡面的一項；reason＝它沒成功的一條可能原因；keep＝封存先不帶走的一列 start／send／test／put</summary>
+    /// <summary>machine＝一台機台；local＝本機資料夾裡的一項；event＝一次上傳、下載、連線或一行指令；pick＝右邊選到的那一筆；cause＝它的一條可能原因；arrival＝它是上傳或下載時的一個檔；clash＝下載時本機已有同名的一個檔；summary＝總數、勾選、上傳與下載能不能按、上次傳的那一批、正在傳的那一批、正在改的那一格、新增機台那一列（一列）；browse＝點選的那一台機台上正在看的資料夾（一列）；reason＝它沒成功的一條可能原因；crumb＝位置的一段；entry＝那個資料夾裡的一項；keep＝封存先不帶走的一列</summary>
     [StringLength(7)]
     public string? type { get; set; }
 
-    /// <summary>[source] 最後一次讀來源（scan）的流水號，還沒讀過是空值；[file][arrival] file 那一列的流水號；[machine][browse] 機台的編號；[event][pick] send／test 那一列的流水號；[cause][reason] 第幾條（從 1 起算）；[entry][crumb] 第幾項、第幾段；[keep] 先留在資料庫的那一列 start／send／test／put 的流水號</summary>
+    /// <summary>[machine][browse] 機台的編號；[local][entry][crumb][clash] 第幾項、第幾段；[event][pick] send／fetch／link／term 那一列的流水號；[cause][reason] 第幾條（從 1 起算）；[arrival] file 那一列的流水號；[keep] 先留在資料庫的那一列的流水號</summary>
     public int? id { get; set; }
 
-    /// <summary>[source] 讀的來源資料夾，挑檔案的是空值；[file] 本機完整路徑</summary>
+    /// <summary>[local][entry] 名稱；[crumb] 那一段寫的字（第一段是「磁碟」）；[clash] 本機已有同名的那一個檔（好幾台時前面帶機台名稱的資料夾）</summary>
+    public string? entry_name { get; set; }
+
+    /// <summary>[entry] 名稱那一格滑過看到的字：磁碟、資料夾是打開＋名稱，檔案是名稱</summary>
+    public string? entry_tip { get; set; }
+
+    /// <summary>[browse] 正在看的資料夾，以 \ 結尾，磁碟清單是空字串；[crumb] 按這一段到哪裡；[entry] 按名稱進到哪裡（磁碟、資料夾），檔案是空值</summary>
     [StringLength(32767)]
-    public string? local_path { get; set; }
+    public string? here { get; set; }
 
-    /// <summary>[source] 來源那一行寫的資料夾；挑檔案或還沒選是破折號</summary>
-    [StringLength(32767)]
-    public string? folder_text { get; set; }
+    /// <summary>[local][entry] 是資料夾（磁碟也算）</summary>
+    public bool? is_dir { get; set; }
 
-    /// <summary>[source] 來源那一行：N 個檔 · X KB · 最新 時刻；沒有檔是空字串</summary>
-    public string? source_text { get; set; }
-
-    /// <summary>[source] 現在的來源有幾個檔</summary>
-    public int? file_count { get; set; }
-
-    /// <summary>[source] 現在的來源一共幾位元組</summary>
-    public long? file_bytes { get; set; }
-
-    /// <summary>[file][arrival] 送到遠端資料夾底下的相對路徑（滑過看全文）</summary>
-    [StringLength(32767)]
-    public string? file_name { get; set; }
-
-    /// <summary>[file] 檔名那一格的字：超過 44 個字從中間截；[arrival] 超過 60 個字從中間截（vncscp.vncscp_mid）</summary>
-    public string? file_label { get; set; }
-
-    /// <summary>[file][arrival][entry] 大小：一律寫 KB（一位小數、千分位）；[entry] 磁碟、資料夾是空值</summary>
+    /// <summary>[local][entry][arrival] 大小：一律寫 KB（一位小數、千分位）；資料夾寫「資料夾」、磁碟寫「磁碟」</summary>
     [StringLength(24)]
     public string? size_text { get; set; }
 
-    /// <summary>[file][arrival][entry] 照大小排用的值：位元組</summary>
+    /// <summary>[local][entry][arrival] 照大小排用的值：位元組；資料夾 -1、磁碟 -2</summary>
     public long? size_sort { get; set; }
 
-    /// <summary>[file][entry] 修改時間，寫法同 vncscp.vncscp_when；[entry] 磁碟是空值</summary>
+    /// <summary>[local][entry] 大小那一格的字色（平台的顏色名稱）：資料夾、磁碟是 TextMuted，檔案是空值</summary>
+    [StringLength(9)]
+    public string? size_ink { get; set; }
+
+    /// <summary>[local][entry] 修改時間，寫法同 vncscp.vncscp_when；磁碟是空值</summary>
     [StringLength(16)]
     public string? mtime_text { get; set; }
 
-    /// <summary>[file][entry] 照修改時間排用的值</summary>
+    /// <summary>[local][entry] 照修改時間排用的值</summary>
     public DateTime? mtime_sort { get; set; }
 
-    /// <summary>[machine] 機台名稱，最後一次改的；沒填是空值（編輯時帶回新增那一列）</summary>
+    /// <summary>[local][entry] 照名稱排用的值：資料夾（磁碟）在前，再照名稱（名稱裡的數字照大小）</summary>
+    public long? name_sort { get; set; }
+
+    /// <summary>[machine] 勾了沒（ask.picked）；[local][entry] 勾了沒（ask.local.on、ask.browse.on），磁碟不能勾</summary>
+    public bool? picked { get; set; }
+
+    /// <summary>[machine] 機台名稱，最後一次改的；沒填是空值</summary>
     [StringLength(50)]
     public string? name { get; set; }
 
@@ -78,145 +77,168 @@ public partial class vw_vncscp
     [StringLength(51)]
     public string? address { get; set; }
 
-    /// <summary>[machine] IP：連線用、編輯時帶回</summary>
+    /// <summary>[machine][browse] IP：連線用</summary>
     [StringLength(45)]
     public string? ip { get; set; }
 
-    /// <summary>[machine] UltraVNC 的 Port：連線用、編輯時帶回</summary>
+    /// <summary>[machine][browse] UltraVNC 的 Port：連線用</summary>
     public int? port { get; set; }
 
-    /// <summary>[machine] 照位址排用的值：IP 每一段補到 3 位、Port 補到 5 位</summary>
-    [StringLength(64)]
-    public string? addr_sort { get; set; }
+    /// <summary>[machine] 名稱那一格的字；沒填是空字串</summary>
+    public string? name_text { get; set; }
 
-    /// <summary>[machine] 遠端路徑那一格的字：這一台的遠端路徑剛被擋下（ask.path_machine）是打的那一個，不然是現在的，沒填是空字串；[browse] 現在的遠端路徑</summary>
+    /// <summary>[machine] IP 那一格的字：剛被擋下（ask.cell）是打的那一個，不然是現在的</summary>
+    public string? ip_text { get; set; }
+
+    /// <summary>[machine] Port 那一格的字：剛被擋下是打的那一個，不然是現在的</summary>
+    public string? port_text { get; set; }
+
+    /// <summary>[machine] 遠端路徑那一格的字：剛被擋下是打的那一個，不然是現在的，沒填是空字串</summary>
     [StringLength(32767)]
-    public string? remote_path { get; set; }
+    public string? path_text { get; set; }
+
+    /// <summary>[machine] 這一台的 IP 剛被擋下：格子留著打的字、框線轉紅</summary>
+    public bool? ip_bad { get; set; }
+
+    /// <summary>[machine] 這一台的 Port 剛被擋下：格子留著打的字、框線轉紅</summary>
+    public bool? port_bad { get; set; }
+
+    /// <summary>[machine] 這一台的遠端路徑剛被擋下：格子留著打的字、框線轉紅</summary>
+    public bool? path_bad { get; set; }
 
     /// <summary>[machine] 遠端路徑那一格滑過看到的字；沒填寫還沒填遠端路徑</summary>
     [StringLength(32767)]
     public string? path_title { get; set; }
 
-    /// <summary>[machine] 這一台的遠端路徑剛被擋下：格子留著打的字、框線轉紅；[summary] 正在改的遠端路徑被擋下（表格正上方那一句寫紅字）</summary>
-    public bool? path_bad { get; set; }
+    /// <summary>[machine] 這一台設了 VNC 密碼（最後一列 secret 是 set）：格子裡寫圓點，內容不在資料庫</summary>
+    public bool? secret_on { get; set; }
 
-    /// <summary>[machine] 瀏覽這一台從哪一個資料夾開始：遠端路徑填了而且寫法對就是它（以 \ 結尾），不然是空字串（磁碟清單）</summary>
+    /// <summary>[machine] VNC 密碼那一格滑過看到的字：已設定（畫面上不顯示內容），或還沒設定</summary>
+    public string? secret_title { get; set; }
+
+    /// <summary>[machine][browse] 現在的遠端路徑；沒填是空值（browse 是空字串）</summary>
+    [StringLength(32767)]
+    public string? remote_path { get; set; }
+
+    /// <summary>[machine] 點這一台時從哪一個資料夾開始看：遠端路徑填了而且寫法對就是它（以 \ 結尾），不然是空字串（磁碟清單）</summary>
     [StringLength(32767)]
     public string? start_dir { get; set; }
 
-    /// <summary>[machine] 送到哪一個資料夾：遠端路徑去掉結尾的 \ 或 / 再補一個 \</summary>
+    /// <summary>[machine] 上傳到哪一個資料夾：遠端路徑去掉結尾的 \ 或 / 再補一個 \</summary>
     [StringLength(32767)]
     public string? send_root { get; set; }
 
-    /// <summary>[machine] 給了編號（ask.ids）時，送之前要先建的每一個資料夾：遠端資料夾本身與每一個檔所在的每一層，從淺到深，同一個不分大小寫只建一次；沒給編號是空值</summary>
+    /// <summary>[machine] 給了編號（ask.ids）而且正在跑的那一批（ask.run）是上傳時：上傳前要先在這台建的每一個資料夾，從淺到深；其他時候是空值或空的</summary>
     public List<string>? send_dirs { get; set; }
 
-    /// <summary>[machine] 機台上的檔案：送到一半停了或有檔建不出寫「不完整 · 送到的/一共 個檔」；填了路徑、這個位置還沒送達過寫還沒送過；不然是機台那份跟本機這份比（跟本機一樣、比本機舊／新 多久）；比不出來是破折號</summary>
-    [StringLength(32)]
-    public string? copy_text { get; set; }
+    /// <summary>[machine] 一次從好幾台下載時這一台存進的資料夾名稱：認這一台的字，不能當資料夾名稱的字（\ / : * ? &quot; &lt; &gt; |）換成 _</summary>
+    public string? save_name { get; set; }
 
-    /// <summary>[machine] 機台上的檔案那一格滑過看到的字：機台那份的修改時間與上次送達的時刻</summary>
-    public string? copy_title { get; set; }
-
-    /// <summary>[machine] 照機台上的檔案排用的值：不完整排最前；其餘是機台那份的修改時間（毫秒）取負，新的在前；沒有是空值</summary>
-    public long? copy_sort { get; set; }
-
-    /// <summary>[machine] 機台上的檔案的字色（平台的顏色名稱）：Danger 紅（不完整）；空值照列的字色</summary>
-    [StringLength(6)]
-    public string? copy_ink { get; set; }
-
-    /// <summary>[machine] 狀態（沒在送或測時）：上次沒成功的那一句短句（vncscp.vncscp_note）；不然是已連線 · 毫秒 · 那一刻（vncscp.vncscp_at，寫死的時刻、不會自己跳）；都沒有是破折號；[arrival] 這個檔：送到了、建不出、送到一半 · N%、沒送</summary>
+    /// <summary>[machine] 狀態：上一次連線的時刻（今天的寫時:分）與結果：連得上（後面接最後一次上傳或下載的結果），或連不上的那一句；還沒連過是破折號；[arrival] 那個檔的結果：成功、建不出、機台上沒有、機台中止、本機寫不進去、傳到一半 · N%、沒傳、略過，本機已有同名的檔</summary>
     public string? state_text { get; set; }
 
-    /// <summary>[machine] 狀態那一格滑過看到的字：上次沒成功的寫那一刻（vncscp.vncscp_at）與那一句，其餘同 state_text</summary>
+    /// <summary>[machine] 狀態那一格滑過看到的字；還沒連過寫還沒連過</summary>
     public string? state_title { get; set; }
 
-    /// <summary>[machine] 狀態的字色（平台的顏色名稱）：Danger 紅（出錯、送到一半停了）；TextMuted 灰（還沒開始送就取消）；[arrival] Danger 紅（建不出、送到一半）、TextMuted 灰（沒送）；空值照列的字色</summary>
+    /// <summary>[machine] 狀態的字色（平台的顏色名稱）：連不上、最後一次傳送出錯是 Danger，其他是空值；[arrival] 建不出、機台上沒有、傳到一半是 Danger，沒傳、略過是 TextMuted，成功是空值</summary>
     [StringLength(9)]
     public string? state_ink { get; set; }
 
-    /// <summary>[machine] 照狀態排用的值：上次出錯排最後，其餘照最後一次成功的毫秒；沒成功過是空值；[arrival] 有問題的在前：建不出 0、送到一半 1、沒送 2、送到了 3</summary>
+    /// <summary>[machine] 照狀態排用的值：連得上是那一刻（毫秒），連不上是 0，還沒連過是空值；[arrival] 有問題的在前：建不出 0、機台上沒有與沒傳成 1、傳到一半 2、沒傳 3、略過 4、成功 5</summary>
     public long? state_sort { get; set; }
 
-    /// <summary>[machine] 畫面上勾了這一台（ask.picked 裡有它）</summary>
-    public bool? picked { get; set; }
+    /// <summary>[machine] 上一次連不上：動作那一欄寫「再試一次」（這一台正在連線或傳送時畫面不寫）</summary>
+    public bool? retry_on { get; set; }
 
-    /// <summary>[machine] 取消那一欄滑過看到的字：取消＋這一台（名稱，沒填寫 IP:Port）；只在那一台正在送或測時顯示</summary>
+    /// <summary>[machine]「再試一次」滑過看到的字：再連一次＋這一台</summary>
+    public string? retry_title { get; set; }
+
+    /// <summary>[machine]「取消」滑過看到的字：取消＋這一台</summary>
     public string? stop_title { get; set; }
 
-    /// <summary>[event][pick] 結束的時刻 YYYY-MM-DD HH24:MI:SS</summary>
+    /// <summary>[machine] 點選的就是這一台（ask.view）：下面的檔案、終端機對的是它，這一列標出來</summary>
+    public bool? viewed { get; set; }
+
+    /// <summary>[event][pick] 結束的時刻 YYYY-MM-DD HH:MM:SS</summary>
     [StringLength(19)]
     public string? at_text { get; set; }
 
-    /// <summary>[event][pick] 照時間排用的值：結束的時刻</summary>
+    /// <summary>[event][pick] 照時間排用的值</summary>
     public DateTime? at_sort { get; set; }
 
-    /// <summary>[event][pick] 哪一台：名稱，沒填寫 IP:Port（移除了的也寫得出）</summary>
+    /// <summary>[event][pick] 機台：名稱，沒填或移除了寫那一次連的 IP:Port</summary>
     [StringLength(51)]
     public string? machine_title { get; set; }
 
-    /// <summary>[event][pick] 送出或測試連線</summary>
+    /// <summary>[event][pick] 動作：上傳、下載、連線、終端機</summary>
     [StringLength(4)]
     public string? action_text { get; set; }
 
-    /// <summary>[event][pick] 內容：送出寫 N 個檔 · X KB → 遠端路徑；測試寫那一次連的 IP:Port</summary>
+    /// <summary>[event][pick] 內容：上傳是「N 個檔 · X KB → 遠端路徑」，下載是「N 個檔 · X KB ← 機台上的資料夾，存到 本機的資料夾」，連線是 IP:Port，終端機是那一行指令</summary>
     public string? what_text { get; set; }
 
-    /// <summary>[event][pick] 耗時，一律寫秒（一位小數）：測試成功是登入花的時間，其餘是開始到結束</summary>
+    /// <summary>[event][pick] 耗時（秒，一位小數）</summary>
     [StringLength(16)]
     public string? took_text { get; set; }
 
     /// <summary>[event][pick] 照耗時排用的值：毫秒</summary>
     public long? took_sort { get; set; }
 
-    /// <summary>[event][pick] 結果：成功，或沒成功的那一句短句（vncscp.vncscp_note）；右邊選到的那一筆也寫這一句（不截斷）</summary>
+    /// <summary>[event][pick] 結果：成功，或沒成功的那一句（vncscp.vncscp_note）</summary>
     public string? note_text { get; set; }
 
-    /// <summary>[event][pick] 結果的字色（平台的顏色名稱）：Danger 紅（出錯、送到一半停了、有檔建不出）；空值照列的字色</summary>
+    /// <summary>[event][pick] 結果的字色：出錯是 Danger，其他是空值</summary>
     [StringLength(6)]
     public string? note_ink { get; set; }
 
-    /// <summary>[pick] 右邊那一句的字色：Danger 紅（出錯）、TextMuted 灰（沒出錯的沒成功，例：還沒動到檔就取消）；成功是空值</summary>
+    /// <summary>[pick] 右邊那一句結果的字色：出錯 Danger、取消這類沒出錯的 TextMuted、成功是空值</summary>
     [StringLength(9)]
     public string? result_ink { get; set; }
 
-    /// <summary>[cause] 「看機台上的這個資料夾」打開哪一台（那一筆的機台還在清單裡才有）</summary>
+    /// <summary>[cause] 那一筆的機台還在清單裡時是它的編號（看機台上的這個資料夾要連它），不在是空值</summary>
     public int? machine_id { get; set; }
 
-    /// <summary>[pick] 右邊的機台：名稱（IP:Port）</summary>
+    /// <summary>[pick] 機台：名稱（IP:Port）</summary>
     public string? machine_text { get; set; }
 
-    /// <summary>[pick][browse] 收到的回覆：照原文（Windows 的錯誤訊息、UltraVNC 給的原因字或代碼）；UltraVNC 只回一句的寫那一句（建不出檔案、UltraVNC 拒絕登入、列不出這個資料夾）；沒有回覆是破折號</summary>
+    /// <summary>[pick][browse] 收到的回覆原文；沒有是破折號（browse 沒出錯是空字串）</summary>
     public string? reply_text { get; set; }
 
-    /// <summary>[pick][browse] 那個回覆是誰回的、有沒有說原因（例：Windows 回報的原文、UltraVNC 只回這一句，沒有說原因）；沒有回覆是空字串</summary>
+    /// <summary>[pick][browse] 那個回覆是誰回的（Windows 回報的原文、UltraVNC 給的原因、UltraVNC 只回這一句或這個代碼）；沒有是空字串</summary>
     public string? reply_from { get; set; }
 
-    /// <summary>[pick] 有寫那個回覆是誰回的</summary>
+    /// <summary>[pick] 有寫誰回的</summary>
     public bool? from_on { get; set; }
 
-    /// <summary>[pick] 沒有可能的原因（原因確定的，例：成功、取消）：那一格寫破折號</summary>
+    /// <summary>[pick] 沒有可能的原因：寫破折號</summary>
     public bool? no_causes { get; set; }
 
-    /// <summary>[pick] 每個檔：送到 N/M · 建不出 K · 送到一半 H · 沒送 L（有才寫）；測試連線是破折號</summary>
+    /// <summary>[pick] 每個檔那一行：成功 a/b、建不出、機台上沒有、沒傳成、傳到一半、沒傳、略過各幾個；連線、終端機是破折號</summary>
     public string? file_sum { get; set; }
 
-    /// <summary>[pick] 按複製時放進剪貼簿的字：結果、時間、機台、動作、內容、耗時、收到的回覆、可能的原因、每個檔，一行一欄「欄名：值」</summary>
+    /// <summary>[pick] 按複製時放進剪貼簿的字：一行一欄「欄名：值」，後面接可能的原因與每個檔</summary>
     public string? event_copy { get; set; }
 
-    /// <summary>[cause][reason] 那一條可能的原因，照可能性排；資料看得出的寫在那一條後面（例：建不出的 N 個都是中文檔名）</summary>
+    /// <summary>[cause][reason] 那一條可能的原因</summary>
     public string? cause_text { get; set; }
 
-    /// <summary>[cause] 「機台上沒有 X」那一條的 X（以 \ 結尾）：旁邊「看機台上的這個資料夾」打開它；其他條是空值</summary>
+    /// <summary>[cause]「看機台上的這個資料夾」打開哪一個資料夾；不是那一條是空值</summary>
     public string? look_path { get; set; }
 
-    /// <summary>[cause] 這一條後面有「看機台上的這個資料夾」：是「機台上沒有 X」那一條，而且那一台還在清單裡</summary>
+    /// <summary>[cause] 這一條後面有「看機台上的這個資料夾」（那一台還在清單裡）</summary>
     public bool? look_on { get; set; }
 
-    /// <summary>[summary] 現在有幾台（不管搜尋）</summary>
+    /// <summary>[arrival] 那個檔的相對路徑（滑過看全文）</summary>
+    [StringLength(32767)]
+    public string? file_name { get; set; }
+
+    /// <summary>[arrival] 檔名那一格的字：超過 60 個字從中間截（vncscp.vncscp_mid）</summary>
+    public string? file_label { get; set; }
+
+    /// <summary>[summary] 現在有幾台機台（不管搜尋）</summary>
     public int? machine_count { get; set; }
 
-    /// <summary>[summary] 有機台：顯示搜尋與機台表</summary>
+    /// <summary>[summary] 有機台</summary>
     public bool? has_machines { get; set; }
 
     /// <summary>[summary] 還沒有機台</summary>
@@ -228,183 +250,197 @@ public partial class vw_vncscp
     /// <summary>[summary] 勾了、但被搜尋藏起來的有幾台</summary>
     public int? hidden_count { get; set; }
 
-    /// <summary>[summary] 有勾了但被搜尋藏起來的：工具列寫「搜尋外還勾了 N 台」</summary>
+    /// <summary>[summary] 有勾了但被搜尋藏起來的</summary>
     public bool? hidden_on { get; set; }
 
-    /// <summary>[summary] 只勾了一台時是那一台的編號；不然是 0</summary>
-    public int? one_id { get; set; }
-
-    /// <summary>[summary] 只勾了一台、沒在問要不要移除（ask.removing）：工具列多「編輯…」「移除」</summary>
-    public bool? one_on { get; set; }
-
-    /// <summary>[summary] 不能送的原因，以頓號隔開：還沒選來源、還沒有機台、還沒勾機台、X 還沒填遠端路徑、X 等 N 台還沒填遠端路徑；能送是空字串</summary>
-    public string? why_text { get; set; }
-
-    /// <summary>[summary] 測試連線按得下去：沒在送也沒在測（ask.mode），而且勾了機台</summary>
-    public bool? can_test { get; set; }
-
-    /// <summary>[summary] 送到勾選的按得下去：沒在送也沒在測，而且沒有不能送的原因</summary>
-    public bool? can_send { get; set; }
-
-    /// <summary>[summary] 送出鈕前面那一句：不能送的原因；能送時，最後一批是送出、沒按全部取消就寫送完：N 台成功、M 台失敗、K 台取消；都沒有是空字串</summary>
-    public string? send_note { get; set; }
-
-    /// <summary>[summary] 能送而且最後一批有失敗的：送出鈕前面那一句寫紅字</summary>
-    public bool? send_danger { get; set; }
-
-    /// <summary>[summary] 正在送或測時不能改機台的原因：傳送中…、測試連線中…，完成或取消後才能改；沒在跑是空值</summary>
-    public string? lock_text { get; set; }
-
-    /// <summary>[summary] 上次送的那一批現在還有幾台；沒送過是 0</summary>
+    /// <summary>[summary] 上次傳的那一批（最後一次上傳或下載）現在還有幾台</summary>
     public int? last_count { get; set; }
 
-    /// <summary>[summary] 上次送的那幾台（名稱，沒填寫 IP:Port），照登錄的先後、以頓號隔開</summary>
+    /// <summary>[summary] 上次傳的那幾台，以頓號隔開</summary>
     public string? last_title { get; set; }
 
-    /// <summary>[summary] 上次送的那幾台的編號</summary>
+    /// <summary>[summary] 上次傳的那幾台的編號</summary>
     public List<int>? last_ids { get; set; }
 
-    /// <summary>[summary] 有上次送的：顯示改勾上次送的</summary>
+    /// <summary>[summary] 有上次傳的：顯示「改勾上次的 N 台」</summary>
     public bool? has_last { get; set; }
 
-    /// <summary>[summary] 最後一批（送出或測試）的結果：N 台成功、M 台失敗、K 台取消；沒有是空字串</summary>
-    public string? batch_text { get; set; }
+    /// <summary>[summary]「上傳」按得下去：沒在傳、勾了左邊的項目、勾了機台、勾的每一台都填了寫法對的遠端路徑、沒有等著選蓋掉或略過</summary>
+    public bool? can_up { get; set; }
 
-    /// <summary>[summary] 最後一批每一台都成功</summary>
-    public bool? batch_ok { get; set; }
+    /// <summary>[summary]「下載」按得下去：沒在傳、右邊列出了資料夾、勾了右邊的項目、勾了機台、選了本機的資料夾、沒有等著選蓋掉或略過</summary>
+    public bool? can_down { get; set; }
 
-    /// <summary>[summary] 最後一批沒全部成功時記進日誌的原因：第一行同 batch_text，接著沒成功的每一台一行（機台名稱 IP:Port · 停在「哪一步」：沒成功的那一句 · 那一句沒寫到的對象或原文 · 收到的回覆（結束的代碼）），照結束的先後</summary>
-    public string? batch_log { get; set; }
+    /// <summary>[summary] 不能上傳的第一個原因；能上傳是空字串</summary>
+    public string? why_up { get; set; }
 
-    /// <summary>[summary] 正在跑的那一批（ask.run）那一行的前半：完成 N/M 台（M 是開始了的台數），有才寫 · 失敗 K 台 · 取消 J 台；沒給是空值</summary>
+    /// <summary>[summary] 不能下載的第一個原因；能下載是空字串</summary>
+    public string? why_down { get; set; }
+
+    /// <summary>[summary] 上傳、下載兩顆鈕下面那一行：按了會發生什麼，或為什麼不能按；傳送中寫這一次在傳什麼</summary>
+    public string? mid_note { get; set; }
+
+    /// <summary>[summary] 分頁列右邊那一行：檔案是上傳到哪、下載存到哪，這一次開著時傳完一批之後寫那一批的結果（上傳完：N 台成功、N 台失敗、N 台取消）；終端機寫執行時機台上會看到什麼；紀錄是空字串。傳送中的總進度由畫面照 run_text、run_done、run_total_kb、run_at 寫</summary>
+    public string? tab_note { get; set; }
+
+    /// <summary>[summary] 那一行的字色：那一批有失敗的是 Danger，其他是 TextMuted</summary>
+    [StringLength(9)]
+    public string? tab_ink { get; set; }
+
+    /// <summary>[summary] 勾了不只一台：下載時每台各存進以機台名稱命名的資料夾（machine 列的 save_name）</summary>
+    public bool? down_many { get; set; }
+
+    /// <summary>[summary] 正在傳送時鎖住的原因（工具列右邊那一句）；沒在傳是空值</summary>
+    public string? lock_text { get; set; }
+
+    /// <summary>[summary] 正在跑的那一批（ask.run）：完成 N/M 台 · 失敗 K 台 · 取消 J 台；沒在跑是空值</summary>
     public string? run_text { get; set; }
 
-    /// <summary>[summary] 正在跑的那一批已經送成功的那幾台一共送了幾位元組（還在送的那幾台由畫面照進度加上去）</summary>
+    /// <summary>[summary] 正在跑的那一批裡結束了而且成功的那幾台一共傳了幾位元組（還在傳的由畫面照進度加上去）</summary>
     public long? run_done { get; set; }
 
-    /// <summary>[summary] 正在跑的那一批一共要送多少，寫成 KB（vncscp.vncscp_kb）；測試連線是 0.0</summary>
+    /// <summary>[summary] 正在跑的那一批一共要傳多少 KB</summary>
     public string? run_total_kb { get; set; }
 
-    /// <summary>[summary] 正在跑的那一批那一行的後半：HH24:MI 送出（第一台開始的時刻，寫死的、不跳秒）</summary>
+    /// <summary>[summary] 正在跑的那一批幾點開始的：HH:MM 上傳、HH:MM 下載</summary>
     public string? run_at { get; set; }
 
-    /// <summary>[summary] 正在改的遠端路徑（ask.path）為什麼不能存（vncscp.vncscp_path_fault）；能存或空的是空值；[browse] 正在看的這個資料夾為什麼設不成遠端路徑</summary>
-    public string? path_fault { get; set; }
+    /// <summary>[summary] 這一次開著時最後傳完的那一批（ask.last）每一台都成功</summary>
+    public bool? batch_ok { get; set; }
 
-    /// <summary>[summary] 正在改的遠端路徑不能存時，表格正上方那一句：名稱的遠端路徑沒存：原因（ask.path_machine 那一台）；能存、沒給哪一台是空值</summary>
-    public string? path_note { get; set; }
+    /// <summary>[summary] 那一批的結果：N 台成功、N 台失敗、N 台取消</summary>
+    public string? batch_text { get; set; }
 
-    /// <summary>[summary] 正在改的遠端路徑要存成什麼：去掉前後空白，清空了是空值</summary>
+    /// <summary>[summary] 那一批記進日誌的字：結果，後面一台一行寫沒成功的事實</summary>
+    public string? batch_log { get; set; }
+
+    /// <summary>[summary] 正在改的那一格（ask.cell）存不成的原因；能存是空值</summary>
+    public string? cell_fault { get; set; }
+
+    /// <summary>[summary] 表格正上方那一句：哪一台的哪一欄沒存、為什麼；能存是空值</summary>
+    public string? cell_note { get; set; }
+
+    /// <summary>[summary] 那一格去掉前後空白之後要存的值；空的是空值</summary>
     [StringLength(32767)]
-    public string? path_value { get; set; }
+    public string? cell_value { get; set; }
 
-    /// <summary>[summary] 正在改的遠端路徑跟那一台（ask.path_machine）現在的不一樣：要記一列 path</summary>
-    public bool? path_changed { get; set; }
+    /// <summary>[summary] 那一格是 Port 而且能用時的數字</summary>
+    public int? cell_port { get; set; }
 
-    /// <summary>[summary] 符合搜尋與日期的送出與測試有幾筆（最近送出與測試分頁上的數字）</summary>
+    /// <summary>[summary] 那一格跟現在存著的不一樣（一樣就不用記）</summary>
+    public bool? cell_changed { get; set; }
+
+    /// <summary>[summary] 符合搜尋與日期的紀錄有幾筆</summary>
     public int? log_count { get; set; }
 
-    /// <summary>[summary] 最近送出與測試沒有列時那一行：一筆都沒有（含封存列，不管搜尋與日期）寫還沒有送出或測試過，不然寫沒有符合的紀錄</summary>
+    /// <summary>[summary] 紀錄沒有列時那一行：還沒有紀錄，或沒有符合的紀錄</summary>
     public string? none_text { get; set; }
 
-    /// <summary>[summary] 新增機台那一列收著（ask.open）而且有機台：顯示「新增機台」那一條</summary>
+    /// <summary>[summary] 新增機台那一列收著、有機台：顯示「新增機台」那一條</summary>
     public bool? add_closed { get; set; }
 
-    /// <summary>[summary] 新增機台那一列收著而且還沒有機台：顯示第一次使用的說明</summary>
+    /// <summary>[summary] 還沒有機台、新增機台那一列收著：顯示第一次使用的說明</summary>
     public bool? first_use { get; set; }
 
-    /// <summary>[summary] 還沒看過任何一台時瀏覽哪一台：第一台勾選的，沒勾就第一台（照登錄的先後）；沒有機台是 0</summary>
-    public int? browse_first { get; set; }
-
-    /// <summary>[summary] 新增機台那一列打的字（ask.add）為什麼存不成，照順序只寫第一條：（編輯時）正在送或測、找不到這一台；先填 IP、先填 Port、Port 不能用、同一個 IP:Port 已經在清單裡（有名稱寫在括號裡）；能存是空值</summary>
+    /// <summary>[summary] 新增機台那一列打的字（ask.add）寫不成的原因；能寫是空值</summary>
     public string? add_fault { get; set; }
 
-    /// <summary>[summary] 存不成時游標要放回去的那一格：ip、port；跟格子無關或能存是空字串</summary>
+    /// <summary>[summary] 寫不成時游標要放回去的那一格：ip、port</summary>
     [StringLength(4)]
     public string? add_field { get; set; }
 
-    /// <summary>[summary] 新增機台那一列要存的名稱：去掉前後空白，沒填是空值</summary>
+    /// <summary>[summary] 要存的名稱；沒填是空值</summary>
     [StringLength(50)]
     public string? add_name { get; set; }
 
-    /// <summary>[summary] 新增機台那一列要存的 IP：去掉前後空白</summary>
+    /// <summary>[summary] 要存的 IP</summary>
     [StringLength(45)]
     public string? add_ip { get; set; }
 
-    /// <summary>[summary] 新增機台那一列要存的 Port；不是 1 到 65535 的數字是空值</summary>
+    /// <summary>[summary] 要存的 Port</summary>
     public int? add_port { get; set; }
 
-    /// <summary>[summary] 加入了的那一句：已加入並勾選 名稱（IP:Port），沒填名稱寫已加入並勾選 IP:Port</summary>
+    /// <summary>[summary] 加入之後那一列底下那一句：已加入並勾選 名稱（IP:Port）</summary>
     public string? add_done { get; set; }
 
-    /// <summary>[summary] 存好的那一台怎麼認：名稱，沒填寫 IP:Port</summary>
-    public string? add_title { get; set; }
+    /// <summary>[summary] 正在問要不要移除（ask.removing）時工具列那一句：移除 X？這台的 VNC 密碼一起刪掉，紀錄留著</summary>
+    public string? remove_text { get; set; }
 
-    /// <summary>[summary] 編輯的那一台（ask.add.id）名稱、IP、Port 跟現在的不一樣：要記一列 edit；新增是空值</summary>
-    public bool? add_changed { get; set; }
-
-    /// <summary>[browse] 正在看的資料夾（以 \ 結尾）；磁碟清單是空字串；[crumb] 按這一段到哪裡；[entry] 按資料夾、磁碟的名稱進到哪裡，檔案是空值</summary>
+    /// <summary>[summary] 資料庫記著的本機資料夾（最後一列 scan），以 \ 結尾；還沒選過是空值。打開這一頁時照它讀</summary>
     [StringLength(32767)]
-    public string? here { get; set; }
+    public string? scan_folder { get; set; }
 
-    /// <summary>[entry] 名稱（磁碟寫 C:\）；[crumb] 這一段寫的字：磁碟、C:\、Users…</summary>
-    public string? entry_name { get; set; }
+    /// <summary>[summary] 本機那一行寫的資料夾（ask.local.folder）；還沒選是破折號</summary>
+    [StringLength(32767)]
+    public string? folder_text { get; set; }
 
-    /// <summary>[entry] 種類：磁碟、資料夾、檔案</summary>
-    [StringLength(3)]
-    public string? kind_text { get; set; }
+    /// <summary>[summary] 選了本機的資料夾</summary>
+    public bool? folder_on { get; set; }
 
-    /// <summary>[entry] 照種類排用的值：磁碟、資料夾 0，檔案 1</summary>
-    public int? kind_sort { get; set; }
+    /// <summary>[summary] 本機的清單沒有列時那一行：還沒選資料夾、找不到這個資料夾、這個資料夾是空的</summary>
+    public string? local_none { get; set; }
 
-    /// <summary>[entry] 名稱那一格滑過看到的字：磁碟、資料夾寫打開＋名稱，檔案寫名稱</summary>
-    public string? entry_tip { get; set; }
+    /// <summary>[summary] 下載時本機已有同名的檔，等使用者選蓋掉或略過（ask.clash 有東西）</summary>
+    public bool? clash_on { get; set; }
 
-    /// <summary>[browse] 清單沒有列時那一行：正在連線 IP:Port、正在讀取 路徑（或磁碟清單）、這個資料夾是空的；其他是破折號</summary>
+    /// <summary>[summary] 那一塊的第一行：本機已有同名的 N 個檔，沒有蓋掉</summary>
+    public string? clash_title { get; set; }
+
+    /// <summary>[summary] 還沒點機台時右邊清單那一行：還沒有機台，或點上面一台機台</summary>
+    public string? remote_none { get; set; }
+
+    /// <summary>[browse] 終端機標題列：命令提示字元 － 機台（IP）；[summary] 還沒點機台時寫還沒有機台，或點上面一台機台</summary>
+    public string? term_title { get; set; }
+
+    /// <summary>[browse] 清單沒有列時那一行：傳送中、正在連線、正在讀取、這個資料夾是空的；其他是破折號</summary>
     public string? browse_none { get; set; }
 
-    /// <summary>[browse] 位置右邊那一句：X 設不成遠端路徑：原因（紅字），或 名稱的遠端路徑就是這裡；都不是是空字串</summary>
+    /// <summary>[browse] 位置後面那一句：正在看的資料夾不能當遠端路徑的原因與現在的遠端路徑；沒有是空字串</summary>
     public string? browse_note { get; set; }
 
-    /// <summary>[browse] 位置右邊那一句是設不成的原因（紅字）</summary>
-    public bool? browse_bad { get; set; }
+    /// <summary>[browse] 有那一句</summary>
+    public bool? note_on { get; set; }
 
-    /// <summary>[browse] 正在看的資料夾就是那一台現在的遠端路徑；[crumb] 這一段就是正在看的資料夾（寫粗體、不能按）</summary>
-    public bool? same_path { get; set; }
+    /// <summary>[browse] 連不上、列不出、建不出資料夾：顯示紅色那一塊</summary>
+    public bool? fault_on { get; set; }
 
-    /// <summary>[crumb] 這一段不是正在看的資料夾：寫成連結</summary>
-    public bool? away { get; set; }
-
-    /// <summary>[crumb] 路徑的段（用等寬字、前面有分隔的 ›）；「磁碟」那一段是 false</summary>
-    public bool? mono { get; set; }
-
-    /// <summary>[browse] 列不出、連不上、建不出資料夾時紅色橫幅的第一行（連不上 IP:Port、UltraVNC 拒絕登入 IP:Port、列不出 路徑、建不出 路徑）；沒出錯是空字串</summary>
+    /// <summary>[browse] 那一塊的第一行：連不上 IP:Port、UltraVNC 拒絕登入 IP:Port、列不出 資料夾、建不出 資料夾，或 vncscp.vncscp_note 的那一句</summary>
     public string? fault_title { get; set; }
 
-    /// <summary>[browse] 新增資料夾那一格的名稱為什麼不能建：先填名稱、名稱不能有…、X 已經有 Y；能建是空值</summary>
+    /// <summary>[browse] 新增資料夾那一格打的名稱（ask.browse.name）不能建的原因；能建是空值</summary>
     public string? name_fault { get; set; }
 
-    /// <summary>[browse] 新增資料夾那一列底下那一行：按過建立而且名稱不能建時是原因（紅字），平常是名稱不能有的字</summary>
+    /// <summary>[browse] 新增資料夾那一列底下那一行：平常寫建在哪、不能有的字，按過建立而且不能建時換成原因</summary>
     public string? name_line { get; set; }
 
-    /// <summary>[browse] 按過建立而且名稱不能建：那一行紅字、那一格紅框</summary>
+    /// <summary>[browse] 那一行是原因（紅字、紅框）</summary>
     public bool? name_bad { get; set; }
 
-    /// <summary>[browse] 分頁上的數字：讀到了的這個資料夾有幾項；還沒讀到寫破折號</summary>
-    public string? count_text { get; set; }
+    /// <summary>[browse] 右鍵有「新增資料夾」：讀到了、不是磁碟清單、沒在傳送、沒有等著選蓋掉或略過</summary>
+    public bool? can_new { get; set; }
 
-    /// <summary>[browse] 重新整理按不下去：正在連線或讀取</summary>
-    public bool? reload_off { get; set; }
+    /// <summary>[browse] 正在看磁碟清單：不能勾</summary>
+    public bool? drives { get; set; }
 
-    /// <summary>[browse] 新增資料夾…按不下去：還沒讀到、在磁碟清單、那一台正在送或測（ask.running）</summary>
-    public bool? new_off { get; set; }
+    /// <summary>[browse] 讀到了這個資料夾</summary>
+    public bool? ready { get; set; }
 
-    /// <summary>[browse] 設成遠端路徑按不下去：還沒讀到、在磁碟清單、這裡設不成、那一台正在送或測、正在送或測（ask.mode）、已經就是它的遠端路徑</summary>
-    public bool? use_off { get; set; }
+    /// <summary>[browse] 走進這個資料夾之後遠端路徑要換成的值：讀到了、能當遠端路徑、跟現在的不一樣才有，其他是空值</summary>
+    [StringLength(32767)]
+    public string? follow_path { get; set; }
 
-    /// <summary>[browse] 看不了、建不出時記進日誌的原因：機台名稱（IP:Port）資料夾：結束的代碼 · 原文或對象 · 收到的回覆（有才寫）</summary>
+    /// <summary>[browse] 記進日誌的事實：哪一台、哪一個資料夾、怎麼結束、停在哪一步、機台回了什麼</summary>
     public string? browse_log { get; set; }
 
-    /// <summary>每一種列各自的先後：[file] 新的在前、再照檔名；[machine] 照登錄的先後；[event] 新的在前；[cause][reason] 照可能性；[arrival] 有問題的在前、再照檔名；[crumb] 從磁碟起；[entry] 磁碟、資料夾在前，再照名稱（名稱裡的數字照數值比，vncscp.vncscp_name）；[keep] 照流水號</summary>
+    /// <summary>[crumb] 不是正在看的那一段：可以按</summary>
+    public bool? away { get; set; }
+
+    /// <summary>[crumb] 路徑的段用等寬字（「磁碟」那一段用介面字），前面有分隔的 ›</summary>
+    public bool? mono { get; set; }
+
+    /// <summary>[crumb] 就是正在看的那一段：粗體、不能按</summary>
+    public bool? same_path { get; set; }
+
+    /// <summary>每一種列各自的先後：[machine] 照登錄的先後；[local][entry] 資料夾（磁碟）在前、再照名稱；[event] 新的在前；[cause][reason] 照寫的順序；[arrival] 有問題的在前、再照檔名；[crumb] 從磁碟起；[clash] 照列出的順序；[keep] 照流水號；其他是 0</summary>
     public long? sort { get; set; }
 }

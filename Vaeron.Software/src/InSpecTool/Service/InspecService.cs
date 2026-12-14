@@ -90,10 +90,21 @@ public class InspecService(string connection, IArchiveReader archive)
     public InspecLogic.MeasureModel LoadClosed(InspecLogic.MeasureModel typed) =>
         logic.Close(typed);
 
+    /// <summary>勾了或取消結果左下角的勾選框：記下下次跑完要不要顯示結果</summary>
+    /// <param name="typed">畫面上現在的那一份</param>
+    public InspecLogic.Answer LoadDisplay(InspecLogic.MeasureModel typed) =>
+        logic.Display(typed);
+
     /// <summary>InSpec 寫入了：每一筆記下來</summary>
     /// <param name="typed">畫面上現在的那一份</param>
     public InspecLogic.Answer LoadReceive(InspecLogic.MeasureModel typed) =>
         logic.Receive(typed);
+
+    /// <summary>InSpec 寫入的檔收不下來：原因蓋在整頁上</summary>
+    /// <param name="typed">畫面上現在的那一份</param>
+    /// <param name="answer">收下那一步交回的</param>
+    public InspecLogic.MeasureModel LoadRefused(InspecLogic.MeasureModel typed, InspecLogic.Answer answer) =>
+        logic.Refused(typed, answer);
 
     #endregion
 

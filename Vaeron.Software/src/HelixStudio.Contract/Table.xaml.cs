@@ -177,6 +177,44 @@ public partial class Table : UserControl
     /// <summary>標那一格的值被擋下了沒</summary>
     public static void SetBad(DependencyObject cell, bool value) => cell.SetValue(BadProperty, value);
 
+    /// <summary>有勾選框的表點一列是選它（發出 <see cref="Picked"/>、那一列標出來），勾選只靠勾選框；點進那一列可以打字的格子也是選它。沒寫是點一列等於勾它</summary>
+    public static readonly DependencyProperty RowPicksProperty =
+        DependencyProperty.Register(nameof(RowPicks), typeof(bool), typeof(Table), new PropertyMetadata(false, (d, _) => ((Table)d).Queue()));
+
+    public bool RowPicks
+    {
+        get => (bool)GetValue(RowPicksProperty);
+        set => SetValue(RowPicksProperty, value);
+    }
+
+    /// <summary>點得到的東西有回饋（<see cref="Feedback"/>）：列、表頭、勾選框、連結滑鼠移上去疊一層，按下再深一點；列只疊色，其他的按下同時縮一點。沒寫是原本的樣子</summary>
+    public static readonly DependencyProperty RespondsProperty =
+        DependencyProperty.Register(nameof(Responds), typeof(bool), typeof(Table), new PropertyMetadata(false, (d, _) => ((Table)d).Queue()));
+
+    public bool Responds
+    {
+        get => (bool)GetValue(RespondsProperty);
+        set => SetValue(RespondsProperty, value);
+    }
+
+    /// <summary>正在哪一欄的格子裡打字（那一欄的代碼）；沒在打是空字串。畫面照它在表格外面寫那一欄要填什麼</summary>
+    public static readonly DependencyProperty EditingKeyProperty =
+        DependencyProperty.Register(nameof(EditingKey), typeof(string), typeof(Table), new PropertyMetadata(string.Empty));
+
+    public string EditingKey
+    {
+        get => (string)GetValue(EditingKeyProperty);
+        private set => SetValue(EditingKeyProperty, value);
+    }
+
+    /// <summary>秘密的格子裡還沒有字：寫範例</summary>
+    public static readonly DependencyProperty BlankProperty =
+        DependencyProperty.RegisterAttached("Blank", typeof(bool), typeof(Table), new PropertyMetadata(false));
+
+    public static bool GetBlank(DependencyObject cell) => (bool)cell.GetValue(BlankProperty);
+
+    public static void SetBlank(DependencyObject cell, bool value) => cell.SetValue(BlankProperty, value);
+
     /// <summary>游標在某一格可以打字的格子裡（畫面照它寫那一欄要填什麼）</summary>
     public static readonly DependencyProperty EditingProperty =
         DependencyProperty.Register(nameof(Editing), typeof(bool), typeof(Table), new PropertyMetadata(false));
@@ -797,6 +835,15 @@ public partial class Table : UserControl
         // 鍵盤上下鍵接著從這裡走
         Focus();
 
+        // 有勾選框、點一列是選它的表：選這一列，勾選只靠勾選框
+        if (CheckPath.Length > 0 && RowPicks)
+        {
+            cursor = item;
+            kbd = false;
+            Choose(item);
+            return;
+        }
+
         // 有勾選框的表：框線移到這一列（滑鼠點的不畫框）；點一列等於勾它
         if (CheckPath.Length > 0)
         {
@@ -823,6 +870,59 @@ public partial class Table : UserControl
         // 選這一列
         SetCurrentValue(SelectedItemProperty, item);
         Picked?.Invoke(this, new Act { Item = item });
+    }
+
+    /// <summary>選一列（已經選著就不再發）：那一列標出來，發出 Picked</summary>
+    /// <param name="item">那一列</param>
+    private void Choose(object item)
+    {
+        if (Equals(item, SelectedItem))
+        {
+            return;
+        }
+
+        SetCurrentValue(SelectedItemProperty, item);
+        Fill(true);
+        Picked?.Invoke(this, new Act { Item = item });
+    }
+
+    /// <summary>秘密的格子打完字（Enter 或離開）：有打字才發出 Edited（打的字只在這一次的 Act 裡，不寫回那一列）；格子換回圓點或範例</summary>
+    /// <param name="row">那一列</param>
+    /// <param name="cell">那一格</param>
+    private void SecretDone(RowView row, CellView cell)
+    {
+        if (cell.Pass is not { } pass)
+        {
+            return;
+        }
+
+        var typed = cell.Typed;
+        var text = pass.Password;
+        cell.Typed = false;
+        Veil(cell, row.Item);
+
+        if (typed && row.Item is { } item)
+        {
+            Edited?.Invoke(this, new Act { Item = item, Key = cell.Column.Id, Text = text });
+        }
+    }
+
+    /// <summary>秘密的格子沒在打字時的樣子：設了寫八個圓點，沒設寫範例</summary>
+    /// <param name="cell">那一格</param>
+    /// <param name="item">那一列</param>
+    private static void Veil(CellView cell, object? item)
+    {
+        if (cell.Pass is not { } pass)
+        {
+            return;
+        }
+
+        var set = item is not null && Read(item, cell.Column.Path) is true;
+        cell.Setting = true;
+        pass.Password = set ? "••••••••" : string.Empty;
+        cell.Setting = false;
+        pass.Tag = cell.Column.Placeholder.Length > 0 ? cell.Column.Placeholder : "—";
+        SetBlank(pass, !set);
     }
 
     /// <summary>按一列的勾選框：勾或取消勾那一列</summary>
@@ -883,7 +983,7 @@ public partial class Table : UserControl
         base.OnKeyDown(e);
 
         // 在格子裡打字時的鍵是那一格的；勾選框自己收空白鍵
-        if (e.Handled || e.OriginalSource is TextBox)
+        if (e.Handled || e.OriginalSource is TextBox or PasswordBox)
         {
             return;
         }
@@ -1572,7 +1672,10 @@ public partial class Table : UserControl
             var on = onKey == column.Id;
             var cell = new DockPanel { Width = w, Height = 24, Tag = column, ClipToBounds = true, LastChildFill = true, Cursor = column.NoSort ? Cursors.Arrow : Cursors.Hand, Background = Brushes.Transparent };
 
-            if (headDrag == column.Id)
+            // 按著還沒拖動、有回饋的表頭：按下的樣子交給回饋那一層，不另外上底色
+            var pressing = Responds && !column.NoSort && headDrag == column.Id && !moved;
+
+            if (headDrag == column.Id && !pressing)
             {
                 cell.SetResourceReference(Panel.BackgroundProperty, "HoverBack");
             }
@@ -1605,6 +1708,16 @@ public partial class Table : UserControl
             cell.MouseLeftButtonDown += (_, e) => HeadPressed(column, e);
             Canvas.SetLeft(cell, left);
             Canvas.SetTop(cell, (unit - 1 - 24) / 2);
+
+            // 按得下去的表頭：滑鼠移上去、按下的回饋墊在字的後面
+            if (Responds && !column.NoSort)
+            {
+                var feel = new Feedback { Host = cell, Width = w, Height = 24, CornerRadius = new CornerRadius(4), Held = pressing };
+                Canvas.SetLeft(feel, left);
+                Canvas.SetTop(feel, (unit - 1 - 24) / 2);
+                layer.Children.Add(feel);
+            }
+
             layer.Children.Add(cell);
 
             var divider = new Border { Width = 8, Height = 24, Background = Brushes.Transparent, Cursor = Cursors.SizeWE, Child = new Border { Width = 1, Margin = new Thickness(0, 4, 0, 4) } };
@@ -1644,7 +1757,7 @@ public partial class Table : UserControl
         Sheet.Children.Add(head);
 
         // 列：欄的組合換了（顯示哪幾欄、順序、凍結、勾選框、列高）就全部重建，只換寬就沿用
-        var shape = string.Join(",", shown.Select(one => one.Id + "#" + RuntimeHelpers.GetHashCode(one))) + "|" + string.Join(",", stuck) + "|" + lead + "|" + unit;
+        var shape = string.Join(",", shown.Select(one => one.Id + "#" + RuntimeHelpers.GetHashCode(one))) + "|" + string.Join(",", stuck) + "|" + lead + "|" + unit + "|" + Responds + RowPicks;
 
         if (shape != built)
         {
@@ -1797,6 +1910,9 @@ public partial class Table : UserControl
         row.Ring.SetResourceReference(Border.BorderBrushProperty, "Accent");
         row.Root.Children.Add(row.Moving);
         row.Root.Children.Add(row.Still);
+
+        // 點得到的列：滑鼠移上去、按下疊一層（只疊色、不縮），蓋在格子上面、不擋滑鼠
+        row.Root.Children.Add(new Feedback { Host = row.Root, Shrink = false, Height = unit - 1, VerticalAlignment = VerticalAlignment.Top, On = Responds && (CheckPath.Length > 0 || Selectable) });
         row.Root.Children.Add(Line(VerticalAlignment.Bottom));
         row.Root.Children.Add(row.Bar);
         row.Root.Children.Add(row.Ring);
@@ -1830,17 +1946,84 @@ public partial class Table : UserControl
             cell.Tail = tail;
             cell.Words = both;
 
-            if (column.Edit)
+            if (column.Edit && column.Secret)
             {
-                var edit = new TextBox { Style = (Style)FindResource("Cell"), Margin = new Thickness(0, 0, -5, 0), VerticalAlignment = VerticalAlignment.Center, Tag = column.Placeholder.Length > 0 ? column.Placeholder : "—" };
+                // 秘密的格子：點進去是空的，有打字才算改了；Enter 寫回、Esc 不動，都回到表格
+                var pass = new PasswordBox { Style = (Style)FindResource("SecretCell"), Margin = new Thickness(-5, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center, PasswordChar = '•' };
+
+                // 右鍵開的是這一列的選單，不是框自己的「貼上」
+                pass.ContextMenu = null;
+                pass.GotKeyboardFocus += (_, _) =>
+                {
+                    cell.Setting = true;
+                    pass.Password = string.Empty;
+                    cell.Setting = false;
+                    cell.Typed = false;
+                    pass.Tag = column.Typing.Length > 0 ? column.Typing : column.Placeholder;
+                    SetBlank(pass, true);
+                    Editing = true;
+                    EditingKey = column.Id;
+
+                    if (RowPicks && row.Item is { } item)
+                    {
+                        Choose(item);
+                    }
+                };
+                pass.PasswordChanged += (_, _) =>
+                {
+                    if (cell.Setting)
+                    {
+                        return;
+                    }
+
+                    cell.Typed = true;
+                    SetBlank(pass, pass.Password.Length == 0);
+                };
+                pass.LostKeyboardFocus += (_, _) =>
+                {
+                    Editing = false;
+                    EditingKey = string.Empty;
+                    SecretDone(row, cell);
+                };
+                pass.KeyDown += (_, e) =>
+                {
+                    if (e.Key is not (Key.Enter or Key.Escape))
+                    {
+                        return;
+                    }
+
+                    e.Handled = true;
+                    cell.Typed = cell.Typed && e.Key == Key.Enter;
+                    Focus();
+                };
+                cell.Pass = pass;
+                cell.Box.Child = pass;
+            }
+            else if (column.Edit)
+            {
+                var edit = new TextBox { Style = (Style)FindResource(column.Quiet ? "QuietCell" : "Cell"), Margin = column.Quiet ? new Thickness(-5, 0, 0, 0) : new Thickness(0, 0, -5, 0), VerticalAlignment = VerticalAlignment.Center, Tag = column.Placeholder.Length > 0 ? column.Placeholder : "—" };
+
+                // 安靜的框（TableColumn.Quiet）：右鍵開的是這一列的選單，不是框自己的「剪下、複製、貼上」
+                if (column.Quiet)
+                {
+                    edit.ContextMenu = null;
+                }
+
                 edit.GotKeyboardFocus += (_, _) =>
                 {
                     cell.Was = edit.Text;
                     Editing = true;
+                    EditingKey = column.Id;
+
+                    if (RowPicks && row.Item is { } item)
+                    {
+                        Choose(item);
+                    }
                 };
                 edit.LostKeyboardFocus += (_, _) =>
                 {
                     Editing = false;
+                    EditingKey = string.Empty;
                     EditDone(row, cell);
                 };
                 edit.KeyDown += (_, e) =>
@@ -1915,16 +2098,18 @@ public partial class Table : UserControl
     private void Put(RowView row, int index)
     {
         var item = rows[index];
-        var same = ReferenceEquals(row.Item, item);
+
+        // 是不是原本那一列：同一個物件，或工具整份換上新的列之後 KeyPath 對得上的那一列（正在打的字留著）
+        var same = ReferenceEquals(row.Item, item) || (KeyPath.Length > 0 && row.Item is not null && Equals(Read(row.Item, KeyPath), Read(item, KeyPath)));
 
         // 換成別列之前，正在打的字先寫回原本那一列
-        if (!same && row.Cells.Any(one => one.Edit?.IsKeyboardFocused == true))
+        if (!same && row.Cells.Any(one => one.Edit?.IsKeyboardFocused == true || one.Pass?.IsKeyboardFocused == true))
         {
             Focus();
         }
 
         row.Item = item;
-        var on = CheckPath.Length > 0 ? Read(item, CheckPath) is true : Selectable && Equals(item, SelectedItem);
+        var on = CheckPath.Length > 0 && !RowPicks ? Read(item, CheckPath) is true : (Selectable || RowPicks) && Equals(item, SelectedItem);
 
         // 這一列的位置、底色、字色
         Canvas.SetTop(row.Root, unit + index * unit);
@@ -1974,6 +2159,20 @@ public partial class Table : UserControl
             var text = Text(value);
             var tip = column.TipPath.Length > 0 ? Text(Read(item, column.TipPath)) : text;
             var mono = (column.Number || column.Mono) && text != "—";
+
+            // 秘密的格子：正在打的不蓋掉；沒在打寫圓點或範例
+            if (cell.Pass is not null)
+            {
+                if (!(same && cell.Pass.IsKeyboardFocused))
+                {
+                    Veil(cell, item);
+                }
+
+                cell.Pass.IsEnabled = Read(item, column.OffPath) is not true;
+                cell.Pass.ToolTip = tip == "—" ? null : tip;
+                AutomationProperties.SetName(cell.Pass, column.Header);
+                continue;
+            }
 
             // 可以打字的框：正在打的不蓋掉
             if (cell.Edit is not null)
@@ -2701,6 +2900,15 @@ public partial class Table : UserControl
         public TextBlock? LinkText { get; set; }
 
         public TextBox? Edit { get; set; }
+
+        /// <summary>秘密的格子（密碼框）</summary>
+        public PasswordBox? Pass { get; set; }
+
+        /// <summary>秘密的格子點進去之後打過字</summary>
+        public bool Typed { get; set; }
+
+        /// <summary>程式正在換秘密的格子裡的字（不算使用者打的）</summary>
+        public bool Setting { get; set; }
 
         /// <summary>開始打字前的字：Esc 還原成它，沒改就不發 Edited</summary>
         public string Was { get; set; } = string.Empty;

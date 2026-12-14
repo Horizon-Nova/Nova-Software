@@ -268,6 +268,7 @@ public partial class Measure : UserControl, ITool, IData, IActions, IArchive
         if (program is null || Model.running) return;
 
         var act = Actions.Start("執行量測", "InspecLogic.Run", ("程式", program.program_name), ("條碼", Model.barcode));
+        var before = Model;
 
         try
         {
@@ -276,12 +277,14 @@ public partial class Measure : UserControl, ITool, IData, IActions, IArchive
             var ran = await service.LoadRun(Model, program, Ask);
             DataContext = service.LoadPage(Model, string.Empty, null, true, ran);
 
-            // 照結果記做完：歸檔了是成功；開不了、停止、沒有歸檔記原因（Logic 交回的，vw_inspec 寫好的字）
+            // 照結果記做完：歸檔了是成功；開不了、停止、沒有歸檔記原因（Logic 交回的：vw_inspec 寫好的字，或系統回報的原文）
             if (ran.kind == "success") act.Done();
             if (ran.kind != "success") act.Fail(ran.message);
         }
         catch (Exception error)
         {
+            // 跑到一半出錯：回到按下執行之前的樣子（不停在「執行中」），錯誤記進日誌、交給平台掛在上方
+            DataContext = before;
             act.Fail(error);
             throw;
         }
@@ -309,6 +312,26 @@ public partial class Measure : UserControl, ITool, IData, IActions, IArchive
             service!.LoadStop();
             DataContext = service.LoadAsked(Model);
             if (asking is not null) asking.Continue = false;
+            act.Done();
+        }
+        catch (Exception error)
+        {
+            act.Fail(error);
+            throw;
+        }
+    }
+
+    /// <summary>勾了或取消結果左下角的勾選框：記下下次跑完要不要顯示結果</summary>
+    /// <param name="sender">勾選框</param>
+    /// <param name="e">這一次點擊</param>
+    private void ResultDisplay(object sender, RoutedEventArgs e)
+    {
+        var act = Actions.Start("改工具設定", "InspecLogic.Display", ("設定", "showResult"), ("值", $"{Model.result?.enabled}"));
+
+        try
+        {
+            service!.LoadDisplay(Model);
+            DataContext = service.LoadPage(Model, string.Empty, null, false, null);
             act.Done();
         }
         catch (Exception error)
@@ -419,11 +442,18 @@ public partial class Measure : UserControl, ITool, IData, IActions, IArchive
 
     #region 歸檔視窗
 
-    /// <summary>InSpec 寫入了（Windows 的檔案通知、顯示出來時）：每一筆記下來，再照 vw_inspec 擺一次；有等著歸檔的就打開歸檔視窗，開著就換成它</summary>
+    /// <summary>InSpec 寫入了（Windows 的檔案通知、顯示出來時）：每一筆記下來，再照 vw_inspec 擺一次；有等著歸檔的就打開歸檔視窗，開著就換成它；
+    /// 那個檔被別的程式開著收不下來：記進日誌，系統回報的原文蓋在整頁上</summary>
     private void Received()
     {
-        service!.LoadReceive(Model);
+        var received = service!.LoadReceive(Model);
         DataContext = service.LoadPage(Model, string.Empty, null, true, null);
+
+        if (received.kind == "error")
+        {
+            Actions.Start("收下 InSpec 寫入", "InspecLogic.Receive", ("檔案", Model.input_file)).Fail(received.message);
+            DataContext = service.LoadRefused(Model, received);
+        }
 
         if (Model.pending == 0) return;
 

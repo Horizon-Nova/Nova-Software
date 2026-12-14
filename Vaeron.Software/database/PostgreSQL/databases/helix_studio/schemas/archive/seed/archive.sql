@@ -7,5 +7,5 @@ INSERT INTO archive.archive (type, table_name) VALUES ('source', 'event_log');
 -- inspec 裡的紀錄（每一次執行與它的收尾、InSpec 寫出的每一筆與歸檔的事）；見 inspec.inspec_archive_rows()
 INSERT INTO archive.archive (type, table_name) VALUES ('source', 'inspec');
 
--- VNCSCP 的送出、測試與送出的每一個檔；見 vncscp.vncscp_archive_rows()
+-- VNCSCP 的上傳、下載、連線、指令與傳送的每一個檔；見 vncscp.vncscp_archive_rows()
 INSERT INTO archive.archive (type, table_name) VALUES ('source', 'vncscp');

@@ -245,11 +245,26 @@ public partial class MainWindow : Window
 
     #region 錯誤與匯入結果
 
-    /// <summary>某一步讀不到資料：原文掛在內容區頂端，停到重試讀到為止；同一句只掛一條</summary>
+    /// <summary>某一步讀不到資料：原文掛在內容區頂端，停到讀到資料為止（之後任何一道查詢讀到、或按重試讀到）；同一句只掛一條</summary>
     /// <param name="detail">系統回報的原文</param>
     public void Fail(string detail)
     {
         DataContext = service.LoadMarked(Model, new CatalogLogic.ShellAsk { faults = [.. Model.faults.Where(one => one != detail), detail], notes = Model.notes, errors = Model.errors });
+
+        // 掛著的時候才聽：之後平台或任何一支工具有一道查詢讀到資料，這一條就收掉
+        Database.Read -= Recover;
+        Database.Read += Recover;
+    }
+
+    /// <summary>資料庫又讀得到了（掛著「連不上資料庫」時，平台或任何一支工具有一道查詢讀到資料）：收掉那一條，不再聽；出錯了的那幾條與匯入結果留著</summary>
+    /// <remarks>通知來自做那一道查詢的執行緒，所以排回畫面執行緒才換畫面；只換頂端那一條，不重讀資料庫。</remarks>
+    private void Recover()
+    {
+        Dispatcher.BeginInvoke(() =>
+        {
+            Database.Read -= Recover;
+            DataContext = service.LoadMarked(Model, new CatalogLogic.ShellAsk { notes = Model.notes, errors = Model.errors });
+        });
     }
 
     /// <summary>出錯了（不是連不上資料庫）：哪一個動作沒做完與系統原文掛在內容區頂端，停到使用者關掉或按「看日誌」；同一筆日誌只掛一條</summary>

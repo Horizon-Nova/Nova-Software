@@ -97,6 +97,7 @@ public class InspecLogic(InspecStore store, IArchiveReader archive)
         page.recent_layout = $"{state.recent_layout}";
         page.barcode = $"{state.barcode}";
         page.blocked = state.blocked == true;
+        page.barcode_fault = $"{state.barcode_fault}";
         page.fields = how == "fields" ? now.fields : [.. fields.Select(row => new FieldItem
         {
             id = row.id ?? 0,
@@ -138,6 +139,7 @@ public class InspecLogic(InspecStore store, IArchiveReader archive)
             ran = true,
             shown = true,
             archived = result.archived == true,
+            enabled = result.enabled == true,
             title = $"{result.title}",
             elapsed_text = $"{result.elapsed_text}",
             archive_text = $"{result.archive_text}",
@@ -256,8 +258,9 @@ public class InspecLogic(InspecStore store, IArchiveReader archive)
         return asked;
     }
 
-    /// <summary>執行量測（選中那一支的「執行」、點兩下、在清單上按 Enter）：先確認開得了，記一次執行，開副本、自動填提示，InSpec 跑完讀回結果才歸檔；按了停止就不歸檔</summary>
-    /// <remarks>交回的 Answer：開不了是 error、原因（沒有編號）；跑了是這一次的編號，歸檔了是 success，沒有歸檔是 error 與量測程式上方那一行（vw_inspec 寫好的），記進日誌照它。</remarks>
+    /// <summary>執行量測（選中那一支的「執行」、點兩下、在清單上按 Enter）：先確認開得了，記一次執行，開副本、自動填提示，InSpec 跑完讀回結果才歸檔（系統紀錄資料夾寫不進去就寫到備份輸出路徑）；按了停止就不歸檔</summary>
+    /// <remarks>交回的 Answer：開不了、InSpec 寫入的檔被別的程式開著收不下來是 error、原因（沒有編號）；跑了是這一次的編號，歸檔了是 success，沒有歸檔是 error，
+    /// message 是記進日誌的那一句（vw_inspec 寫好的：量測程式上方那一行，接上寫不進去的檔系統回報的原文）。</remarks>
     /// <param name="typed">按下執行那一刻畫面上的那一份</param>
     /// <param name="program">選的那一支量測程式</param>
     /// <param name="confirm">「先確認再填」時問操作員：欄位名稱、提示文字、條碼帶出來的值 → 確認後的值；按了停止是 null</param>
@@ -276,6 +279,10 @@ public class InspecLogic(InspecStore store, IArchiveReader archive)
 
         // 開不了（直接填的欄位空著、程式檔不在或是空程式）：原因交回，蓋在整頁上
         if (state.fault is not null) return new Answer { kind = "error", message = state.fault };
+
+        // 開跑要清空 InSpec 寫入的檔：被別的程式開著、清不掉就不開跑，什麼都還沒記，系統回報的原文交回
+        var held = store.QueryHeld(typed.input_file);
+        if (held is not null) return new Answer { kind = "error", message = held };
 
         // InSpec 寫進去、還沒記下來的每一筆記成 InSpec 自己寫入，帶著寫入當下每一格的值；記下來再清空那個檔
         store.InsertInspecList([.. rows.Where(row => row.type == "block")
@@ -338,19 +345,24 @@ public class InspecLogic(InspecStore store, IArchiveReader archive)
         var output = store.QueryInput(typed.input_file);
         var back = store.QueryItem(new AskItem { values = typed.fields, input = output.Content, window = Native.TitleOf("InSpec") });
         var written = back.First(row => row.type == "state");
+
+        // 有要收的、那個檔卻被別的程式開著清不掉：先不收（內容留在檔裡，放開之後照 InSpec 自己寫入收下來），系統回報的原文交回
+        var busy = written.blank == true ? store.QueryHeld(typed.input_file) : null;
+        if (busy is not null) return new Answer { kind = "error", message = busy };
+
         store.InsertInspecList([.. back.Where(row => row.type == "block")
             .Select(row => new inspec { type = "write", ref_id = run.id, title = row.title, export = row.export, fields = written.fields, file_at = output.At })]);
         if (written.blank == true) store.InsertBlankInput(typed.input_file);
 
-        // 自動歸檔：vw_inspec 照料號、批號、壓合算好可以寫的檔（主要的在前、備份在後），寫進第一個找得到的，記下寫到哪裡；都找不到也記下來；按了停止、沒寫出東西不歸檔
+        // 自動歸檔：vw_inspec 照料號、批號、壓合算好可以寫的檔（主要的在前、備份在後），寫進第一個寫得進去的，記下寫到哪裡與寫不進去的原文；都寫不進去也記下來；按了停止、沒寫出東西不歸檔
         var done = store.QueryItem(new AskItem { id = run.id }).First(row => row.type == "run");
         var archived = done.archiving == true ? store.InsertArchive(done.targets!, $"{done.export}") : null;
-        if (done.archiving == true) store.InsertInspecList([new inspec { type = archived is null ? "miss" : "archive", ref_id = done.write_id, path = archived }]);
+        if (archived is not null) store.InsertInspecList([new inspec { type = archived.Path is null ? "miss" : "archive", ref_id = done.write_id, path = archived.Path, message = archived.Refused }]);
 
-        // 這一次的結果：歸檔了沒有、量測程式上方那一行（vw_inspec 寫好的）
+        // 這一次的結果：歸檔了沒有、記進日誌的那一句（vw_inspec 寫好的）
         var outcome = store.QueryItem(new AskItem { id = run.id }).First(row => row.type == "run");
 
-        return new Answer { kind = $"{outcome.kind}", message = $"{outcome.status_text}", id = run.id };
+        return new Answer { kind = $"{outcome.kind}", message = $"{outcome.fault}", id = run.id };
     }
 
     /// <summary>停止（執行中那一列的「停止」、確認視窗的「停止」）：還沒收尾的那一次記下按了停止（不歸檔），關掉這一次執行在用的那一支 InSpec（這台電腦上其他的 InSpec 不動）。執行那一支看到它不見就收尾</summary>
@@ -375,9 +387,23 @@ public class InspecLogic(InspecStore store, IArchiveReader archive)
         return closed;
     }
 
-    /// <summary>InSpec 寫入了（操作員自己用 InSpec 跑、平台關著時寫的）：每一筆記成一件 InSpec 自己寫入，清空那個檔</summary>
+    /// <summary>勾了或取消結果左下角的勾選框：記下下次跑完要不要顯示結果（跟設定頁的「跑完顯示結果」是同一項）；跟存著的不一樣（vw_inspec 比的）才記</summary>
+    /// <param name="typed">畫面上現在的那一份（結果上勾選框現在的樣子）</param>
+    public Answer Display(MeasureModel typed)
+    {
+        // 跟存著的不一樣，vw_inspec 才列出要記的那一件
+        var deeds = store.QueryItem(new AskItem { save = "setting", setting = new SettingItem { setting_key = "showResult", enabled = typed.result?.enabled } })
+            .Where(row => row.type == "deed")
+            .ToList();
+        store.InsertInspecList([.. deeds.Select(row => JsonSerializer.Deserialize<inspec>($"{row.deed}")!)]);
+
+        return new Answer { kind = "success", saved = [.. deeds.Select(row => $"{row.saved_key}")] };
+    }
+
+    /// <summary>InSpec 寫入了（操作員自己用 InSpec 跑、平台關著時寫的）：每一筆記成一件 InSpec 自己寫入，清空那個檔；那個檔被別的程式開著、清不掉就先不收</summary>
     /// <remarks>程式的自動匯出有開分隔時，InSpec 每跑一次前後各寫一行 :BEGIN、:END；vw_inspec 照這兩行切成一次一筆，沒有就整段當一筆，有一筆寫了 :BEGIN 還沒寫 :END（InSpec 還在寫）就先不收。
     /// 每一筆的欄位值（內容裡的回答、開跑時的值、寫入當下左邊填的值）與它屬於哪一次執行，由 vw_inspec 算。</remarks>
+    /// <remarks>交回的 Answer：收下了（或沒有要收的）是 success；收不下來是 error 與系統回報的原文，什麼都沒記，內容留在檔裡等下一次。</remarks>
     /// <param name="typed">畫面上現在的那一份（InSpec 寫入的檔、左邊每一格的值）</param>
     public Answer Receive(MeasureModel typed)
     {
@@ -388,12 +414,27 @@ public class InspecLogic(InspecStore store, IArchiveReader archive)
         var rows = store.QueryItem(new AskItem { values = typed.fields, input = input.Content, window = Native.TitleOf("InSpec") });
         var state = rows.First(row => row.type == "state");
 
+        // 有要收的、那個檔卻被別的程式開著清不掉：先不收（記了又清不掉，下一次會再記一遍），系統回報的原文交回
+        var held = state.blank == true ? store.QueryHeld(typed.input_file) : null;
+        if (held is not null) return new Answer { kind = "error", message = held };
+
         // 每一筆記成一件寫入；記下來再清空那個檔，之後 InSpec 再寫、視窗或平台被關，這些都還在
         store.InsertInspecList([.. rows.Where(row => row.type == "block")
             .Select(row => new inspec { type = "write", title = row.title, export = row.export, fields = state.fields, file_at = input.At })]);
         if (state.blank == true) store.InsertBlankInput(typed.input_file);
 
         return new Answer { kind = "success" };
+    }
+
+    /// <summary>InSpec 寫入的檔收不下來：系統回報的原文蓋在整頁上，看完按關閉；正在跑的照樣在跑</summary>
+    /// <param name="typed">畫面上現在的那一份</param>
+    /// <param name="answer">收下那一步交回的</param>
+    public MeasureModel Refused(MeasureModel typed, Answer answer)
+    {
+        var refused = typed.Copy();
+        refused.result = new RunItem { shown = true, title = answer.message };
+
+        return refused;
     }
 
     #endregion
@@ -479,8 +520,8 @@ public class InspecLogic(InspecStore store, IArchiveReader archive)
         return picked;
     }
 
-    /// <summary>歸檔到路徑（按鈕、在路徑或料號框按 Enter）：先記下操作員確認的事（選了哪一個檔或自己打的路徑、確認的料號），再附加到路徑那個檔，那個檔所在的磁碟或網路資料夾找不到、或有一層超過 255 字，
-    /// 就改存到備份輸出路徑底下同樣的相對路徑；記下寫到哪裡</summary>
+    /// <summary>歸檔到路徑（按鈕、在路徑或料號框按 Enter）：先記下操作員確認的事（選了哪一個檔或自己打的路徑、確認的料號），再附加到路徑那個檔，那個檔寫不進去（磁碟或網路資料夾不在、沒有權限、被鎖住）、或有一層超過 255 字，
+    /// 就改存到備份輸出路徑底下同樣的相對路徑；記下寫到哪裡與寫不進去的原文</summary>
     /// <remarks>交回的 Answer：寫不成是 error 與原因；寫成了是 success，message 是改存到備份的原因與存到哪裡（沒有是空字串），都是 vw_inspec 寫好的；id 是這一筆。</remarks>
     /// <param name="typed">歸檔視窗上現在的那一份（路徑、料號框裡的字與路徑怎麼來的）</param>
     public Answer Export(ManualModel typed)
@@ -495,12 +536,12 @@ public class InspecLogic(InspecStore store, IArchiveReader archive)
         // 那一筆與 vw_inspec 算好可以寫的檔
         var held = store.QueryItem(new AskItem { item = id }).FirstOrDefault(row => row.type == "pending");
 
-        // 寫進第一個找得到的，記下寫到哪裡；都找不到也記下來
+        // 寫進第一個寫得進去的，記下寫到哪裡與寫不進去的原文；都寫不進去也記下來
         var written = held?.archiving == true ? store.InsertArchive(held.targets!, $"{held.export}") : null;
-        if (held?.archiving == true) store.InsertInspecList([new inspec { type = written is null ? "miss" : "archive", ref_id = id, path = written }]);
+        if (written is not null) store.InsertInspecList([new inspec { type = written.Path is null ? "miss" : "archive", ref_id = id, path = written.Path, message = written.Refused }]);
 
         // 寫不成：原因（vw_inspec 寫好的）
-        if (written is null) return new Answer { kind = "error", message = $"{store.QueryItem(new AskItem { item = id }).FirstOrDefault(row => row.type == "pending")?.fault}", id = id };
+        if (written?.Path is null) return new Answer { kind = "error", message = $"{store.QueryItem(new AskItem { item = id }).FirstOrDefault(row => row.type == "pending")?.fault}", id = id };
 
         // 寫成了：改存到備份的原因與存到哪裡（vw_inspec 寫好的）
         var outcome = store.QueryItem(new AskItem { id = id }).First(row => row.type == "run");
@@ -741,8 +782,11 @@ public class InspecLogic(InspecStore store, IArchiveReader archive)
         /// <summary>條碼框的字：掃進來的原樣，改了欄位是每一格的值接起來</summary>
         public string barcode { get; set; } = string.Empty;
 
-        /// <summary>條碼含不允許的字元，擋下：XAML 照它在條碼下面寫原因</summary>
+        /// <summary>條碼含不允許的字元，擋下：XAML 照它在條碼下面顯示 barcode_fault</summary>
         public bool blocked { get; set; }
+
+        /// <summary>條碼擋下時寫在條碼下面的那一句（vw_inspec 寫好的）；沒擋下是空字串</summary>
+        public string barcode_fault { get; set; } = string.Empty;
 
         /// <summary>左邊的每一個欄位，照順序</summary>
         public List<FieldItem> fields { get; set; } = [];
@@ -920,6 +964,17 @@ public class InspecLogic(InspecStore store, IArchiveReader archive)
         public DateTime At { get; set; }
     }
 
+    /// <summary>歸檔檔落地的結果</summary>
+    public class ArchivedFile
+    {
+        /// <summary>寫進去的那一個檔；都寫不進去是 null</summary>
+        [StringLength(32767)]
+        public string? Path { get; set; }
+
+        /// <summary>寫不進去的每一個檔系統回報的原文，以；接起來；都寫得進去是 null</summary>
+        public string? Refused { get; set; }
+    }
+
     /// <summary>InSpec 寫入的檔現在的樣子</summary>
     public class InputFile
     {
@@ -951,6 +1006,9 @@ public class InspecLogic(InspecStore store, IArchiveReader archive)
 
         /// <summary>歸檔了：XAML 照它把記號換成綠勾，否則是紅色警示</summary>
         public bool archived { get; set; }
+
+        /// <summary>「跑完顯示結果」現在開著沒有：左下角的勾選框照它勾，勾或取消就換它</summary>
+        public bool enabled { get; set; }
 
         /// <summary>標題：已歸檔／沒有歸檔，開不了是原因</summary>
         public string title { get; set; } = string.Empty;

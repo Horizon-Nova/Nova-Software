@@ -38,7 +38,7 @@ public partial class vw_inspec
     [StringLength(12)]
     public string? setting_key { get; set; }
 
-    /// <summary>[setting] 開關類的值（showResult）</summary>
+    /// <summary>[setting] 開關類的值（showResult）；[result] 「跑完顯示結果」現在開著沒有（結果左下角的勾選框照它勾）</summary>
     public bool? enabled { get; set; }
 
     /// <summary>[setting] 數字類的值：interval 條碼解析間隔（毫秒）、leftWidth 量測頁左欄寬 px</summary>
@@ -189,7 +189,7 @@ public partial class vw_inspec
     /// <summary>[pending] 歸檔視窗的料號：操作員最後一次改的或選檔帶出的，沒有就是這一筆的料號</summary>
     public string? part { get; set; }
 
-    /// <summary>[pending] 歸檔視窗寫不成的原因（路徑是空的、有一層超過上限、上一次找不到磁碟而且之後沒改過），沒有是空的；[state] 執行開不了的原因（「直接填」的欄位空著、量測程式不在或是空的），交了要執行的量測程式才有</summary>
+    /// <summary>[pending] 歸檔視窗寫不成的原因（路徑是空的、有一層超過上限、上一次找不到磁碟而且之後沒改過），沒有是空的；[state] 執行開不了的原因（「直接填」的欄位空著、量測程式不在或是空的），交了要執行的量測程式才有；[run] 這一次記進日誌的那一句：量測程式上方那一行，後面接上落地時寫不進去的每一個檔系統回報的原文</summary>
     public string? fault { get; set; }
 
     /// <summary>[pending] 這一筆就是歸檔視窗上現在那一筆：畫面上打的路徑、料號留著</summary>
@@ -231,6 +231,9 @@ public partial class vw_inspec
 
     /// <summary>[state] 條碼含不允許的字元 _，擋下（每一欄清空）</summary>
     public bool? blocked { get; set; }
+
+    /// <summary>[state] 條碼擋下時寫在條碼下面的那一句（條碼含 _）；沒擋下是空的</summary>
+    public string? barcode_fault { get; set; }
 
     /// <summary>[state] 量測程式清單是空的為什麼：part 第一個欄位還沒有值、none 搜尋資料夾裡沒有符合的檔、空字串有結果</summary>
     [StringLength(4)]

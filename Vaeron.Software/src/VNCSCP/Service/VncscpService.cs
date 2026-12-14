@@ -12,7 +12,7 @@ public class VncscpService(string connection, ISecrets secrets, IArchiveReader a
 
     #region 主畫面
 
-    /// <summary>要一次主畫面：來源、搜得到的機台、符合搜尋與日期的紀錄、跟著正在跑的那一件走的值，畫面上打的照原樣帶回</summary>
+    /// <summary>要一次主畫面：搜得到的機台、本機與機台上的資料夾、終端機、符合搜尋與日期的紀錄、跟著正在跑的那一件走的值，畫面上打的照原樣帶回</summary>
     /// <param name="shown">畫面上現在的那一份；第一次打開是 null</param>
     public VncscpLogic.Board LoadBoard(VncscpLogic.Board? shown) =>
         logic.Main(shown);
@@ -22,48 +22,82 @@ public class VncscpService(string connection, ISecrets secrets, IArchiveReader a
     public VncscpLogic.Answer LoadChecked(IReadOnlyList<VncscpLogic.MachineRow> shown) =>
         logic.Check(shown);
 
-    /// <summary>改勾上次送的</summary>
+    /// <summary>改勾上次的</summary>
     public VncscpLogic.Answer LoadCheckedLast() =>
         logic.CheckLast();
 
     #endregion
 
-    #region 來源
+    #region 本機的資料夾
 
-    /// <summary>打開這一頁、來源資料夾有變動、送之前：照現在的來源再讀一次</summary>
-    /// <param name="changed">來源資料夾有變動時叫它（在系統的執行緒上）</param>
+    /// <summary>打開這一頁、本機的資料夾有變動：照現在的資料夾再讀一次</summary>
+    /// <param name="changed">本機的資料夾有變動時叫它（在系統的執行緒上）</param>
     public VncscpLogic.Answer LoadScanned(Action changed) =>
-        logic.Scan("again", [], changed);
+        logic.Scan("again", string.Empty, changed);
 
-    /// <summary>選資料夾：讀它（含子資料夾）</summary>
-    /// <param name="folders">選的資料夾；按了取消是空的</param>
-    /// <param name="changed">來源資料夾有變動時叫它（在系統的執行緒上）</param>
-    public VncscpLogic.Answer LoadFolderPicked(IReadOnlyList<string> folders, Action changed) =>
-        logic.Scan("folder", folders, changed);
+    /// <summary>瀏覽…：換一個本機的資料夾</summary>
+    /// <param name="folder">選的資料夾；按了取消是空字串</param>
+    /// <param name="changed">本機的資料夾有變動時叫它（在系統的執行緒上）</param>
+    public VncscpLogic.Answer LoadFolderPicked(string folder, Action changed) =>
+        logic.Scan("folder", folder, changed);
 
-    /// <summary>選檔案：只讀挑的那幾個</summary>
-    /// <param name="paths">挑的每一個檔的完整路徑；按了取消是空的</param>
-    /// <param name="changed">來源資料夾有變動時叫它（挑檔案時不看）</param>
-    public VncscpLogic.Answer LoadFilesPicked(IReadOnlyList<string> paths, Action changed) =>
-        logic.Scan("files", paths, changed);
+    /// <summary>勾或取消本機的一項、按全選（表格已經寫回）</summary>
+    /// <param name="shown">本機清單上的每一項</param>
+    public VncscpLogic.Answer LoadLocalChecked(IReadOnlyList<VncscpLogic.EntryRow> shown) =>
+        logic.CheckLocal(shown);
 
-    /// <summary>離開這一頁：不再看來源資料夾</summary>
+    /// <summary>離開這一頁：不再看本機的資料夾</summary>
     public VncscpLogic.Answer LoadLeft() =>
         logic.Leave();
 
     #endregion
 
-    #region 送出與測試
+    #region 機台上的資料夾
 
-    /// <summary>送到勾選的機台</summary>
-    /// <param name="changed">開始時與每一台結束時叫一次</param>
-    public Task<VncscpLogic.Answer> LoadSent(Action changed) =>
-        logic.Send(changed);
+    /// <summary>點一台機台、再試一次：連過去列出它遠端路徑裡的東西</summary>
+    /// <param name="id">那一台的編號</param>
+    /// <param name="changed">開始連線、開始讀取時叫一次</param>
+    public Task<VncscpLogic.Answer> LoadViewed(int id, Action changed) =>
+        logic.Browse(id, null, false, changed);
 
-    /// <summary>測試連線</summary>
+    /// <summary>位置的一段、清單上的資料夾或磁碟：走進去（列得出的話那一台的遠端路徑跟著換）</summary>
+    /// <param name="dir">要看的資料夾</param>
+    /// <param name="changed">開始連線、開始讀取時叫一次</param>
+    public Task<VncscpLogic.Answer> LoadWalked(string dir, Action changed) =>
+        logic.Browse(0, dir, true, changed);
+
+    /// <summary>看機台上的這個資料夾（紀錄裡可能的原因旁邊）、同一個資料夾再列一次：只看，遠端路徑不動</summary>
+    /// <param name="id">那一台的編號；0 是正在看的那一台</param>
+    /// <param name="dir">要看的資料夾</param>
+    /// <param name="changed">開始連線、開始讀取時叫一次</param>
+    public Task<VncscpLogic.Answer> LoadLooked(int id, string dir, Action changed) =>
+        logic.Browse(id, dir, false, changed);
+
+    /// <summary>勾或取消機台上的一項、按全選（表格已經寫回）</summary>
+    /// <param name="shown">機台上的資料夾清單上的每一項</param>
+    public VncscpLogic.Answer LoadRemoteChecked(IReadOnlyList<VncscpLogic.EntryRow> shown) =>
+        logic.CheckRemote(shown);
+
+    /// <summary>新增資料夾</summary>
+    /// <param name="name">打的名稱</param>
+    /// <param name="changed">開始連線、開始讀取時叫一次</param>
+    public Task<VncscpLogic.Answer> LoadMadeDir(string name, Action changed) =>
+        logic.MakeDir(name, changed);
+
+    #endregion
+
+    #region 上傳與下載
+
+    /// <summary>上傳到勾選的機台</summary>
     /// <param name="changed">開始時與每一台結束時叫一次</param>
-    public Task<VncscpLogic.Answer> LoadTested(Action changed) =>
-        logic.Test(changed);
+    public Task<VncscpLogic.Answer> LoadUploaded(Action changed) =>
+        logic.Upload(changed);
+
+    /// <summary>從勾選的機台下載</summary>
+    /// <param name="mode">本機已有同名的檔時怎麼辦：over 蓋掉、skip 略過；還沒選是空字串</param>
+    /// <param name="changed">開始時、每一台列完與結束時叫一次</param>
+    public Task<VncscpLogic.Answer> LoadDownloaded(string mode, Action changed) =>
+        logic.Download(mode, changed);
 
     /// <summary>取消一台（表格的取消、右鍵的取消）</summary>
     /// <param name="id">那一台的編號；-1 是沒有對著哪一台</param>
@@ -76,24 +110,19 @@ public class VncscpService(string connection, ISecrets secrets, IArchiveReader a
 
     #endregion
 
-    #region 機台上的資料夾
+    #region 終端機
 
-    /// <summary>瀏覽一台機台上的資料夾（瀏覽…、分頁、位置、清單上的資料夾、重新整理、看機台上的這個資料夾）</summary>
-    /// <param name="id">那一台的編號；0 是正在看的那一台（還沒看過是第一台勾選的）</param>
-    /// <param name="dir">要看的資料夾；null 是從那一台現在的遠端路徑開始</param>
-    /// <param name="changed">開始連線、開始讀取時叫一次</param>
-    public Task<VncscpLogic.Answer> LoadBrowsed(int id, string? dir, Action changed) =>
-        logic.Browse(id, dir, changed);
+    /// <summary>終端機按了 Enter：那一行交給那一台執行</summary>
+    /// <param name="id">哪一台</param>
+    /// <param name="line">打的那一行，照原樣</param>
+    /// <param name="changed">那一行接上去時叫一次</param>
+    public Task<VncscpLogic.Answer> LoadCommanded(int id, string line, Action changed) =>
+        logic.Command(id, line, changed);
 
-    /// <summary>新增資料夾</summary>
-    /// <param name="name">打的名稱</param>
-    /// <param name="changed">開始讀取時叫一次</param>
-    public Task<VncscpLogic.Answer> LoadMadeDir(string name, Action changed) =>
-        logic.MakeDir(name, changed);
-
-    /// <summary>設成遠端路徑：正在看的資料夾</summary>
-    public VncscpLogic.Answer LoadUsedHere() =>
-        logic.UseHere();
+    /// <summary>終端機按了 Ctrl＋C：中斷正在跑的那一行</summary>
+    /// <param name="id">哪一台</param>
+    public VncscpLogic.Answer LoadBroken(int id) =>
+        logic.Break(id);
 
     #endregion
 
@@ -104,16 +133,12 @@ public class VncscpService(string connection, ISecrets secrets, IArchiveReader a
     public VncscpLogic.Answer LoadAdded(VncscpLogic.MachineInput data) =>
         logic.Add(data);
 
-    /// <summary>編輯一台：帶出它現在的名稱、IP、Port、VNC 密碼</summary>
+    /// <summary>機台那一列的一格改完（Enter 或離開那一格）</summary>
     /// <param name="id">那一台的編號</param>
-    public VncscpLogic.Answer LoadEditing(int id) =>
-        logic.Edit(id);
-
-    /// <summary>存編輯的那一台</summary>
-    /// <param name="id">那一台的編號</param>
-    /// <param name="data">新增機台那一列打的字</param>
-    public VncscpLogic.Answer LoadSaved(int id, VncscpLogic.MachineInput data) =>
-        logic.Save(id, data);
+    /// <param name="field">哪一格：name、ip、port、secret、path</param>
+    /// <param name="value">打的字</param>
+    public VncscpLogic.Answer LoadCellEdited(int id, string field, string value) =>
+        logic.EditCell(id, field, value);
 
     /// <summary>要移除一台：先問</summary>
     /// <param name="id">那一台的編號</param>
@@ -130,12 +155,6 @@ public class VncscpService(string connection, ISecrets secrets, IArchiveReader a
     /// <param name="field">打字的那一格</param>
     public VncscpLogic.Answer? LoadTyped(VncscpLogic.Answer? shown, string field) =>
         logic.Typed(shown, field);
-
-    /// <summary>改一台的遠端路徑：表格裡那一格打完字（Enter 或離開）</summary>
-    /// <param name="id">那一台的編號；0 是沒有對著哪一台</param>
-    /// <param name="path">打的字</param>
-    public VncscpLogic.Answer LoadPathChanged(int id, string path) =>
-        logic.ChangePath(id, path);
 
     #endregion
 }

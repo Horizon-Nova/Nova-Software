@@ -44,6 +44,8 @@
                         <Grid>
                             <Border CornerRadius="4" Background="{TemplateBinding Background}" />
                             <Border x:Name="veil" CornerRadius="4" Background="Transparent" />
+                            <!-- 表格寫了 Responds 才有：滑鼠移上去、按下的回饋（選單、面板不在表格裡面，照原本的樣子） -->
+                            <local:Feedback CornerRadius="4" On="{Binding Responds, RelativeSource={RelativeSource AncestorType=local:Table}, FallbackValue=False}" />
                             <ContentPresenter Margin="{TemplateBinding Padding}"
                                               HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
                                               VerticalAlignment="Center" />
@@ -71,9 +73,11 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
-                        <Border CornerRadius="4" BorderThickness="1" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}">
+                        <Grid>
+                            <Border CornerRadius="4" BorderThickness="1" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" />
+                            <local:Feedback CornerRadius="4" On="{Binding Responds, RelativeSource={RelativeSource AncestorType=local:Table}, FallbackValue=False}" />
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
-                        </Border>
+                        </Grid>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsEnabled" Value="False">
                                 <Setter Property="Opacity" Value="0.45" />
@@ -148,6 +152,95 @@
                             </Trigger>
                             <Trigger Property="IsEnabled" Value="False">
                                 <Setter Property="Opacity" Value="0.45" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- 格子裡直接打字的框，平常像一般的字（TableColumn.Quiet）：沒有框、透明底，滑鼠移上去疊一層，打字時白底主色框；字的位置跟一般的格子一樣 -->
+        <Style x:Key="QuietCell" TargetType="TextBox">
+            <Setter Property="Height" Value="24" />
+            <Setter Property="Padding" Value="4,0" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="Foreground" Value="{Binding (TextElement.Foreground), RelativeSource={RelativeSource AncestorType=Border}}" />
+            <Setter Property="CaretBrush" Value="{DynamicResource TextPrimary}" />
+            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TextBox">
+                        <Border x:Name="frame" CornerRadius="4" BorderThickness="1" BorderBrush="Transparent" Background="Transparent">
+                            <Grid>
+                                <local:Feedback x:Name="feel" CornerRadius="3" Shrink="False" />
+                                <TextBlock x:Name="blank" Text="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}" Margin="{TemplateBinding Padding}" VerticalAlignment="Center"
+                                           FontFamily="{TemplateBinding FontFamily}" Foreground="{DynamicResource TextFaint}" TextTrimming="CharacterEllipsis" Visibility="Collapsed" />
+                                <ScrollViewer x:Name="PART_ContentHost" Margin="0" VerticalAlignment="Center" Focusable="False"
+                                              HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Hidden" />
+                            </Grid>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="Text" Value="">
+                                <Setter TargetName="blank" Property="Visibility" Value="Visible" />
+                            </Trigger>
+                            <Trigger Property="Tag" Value="—">
+                                <Setter TargetName="blank" Property="FontFamily" Value="{DynamicResource UiFont}" />
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="frame" Property="BorderBrush" Value="{DynamicResource Accent}" />
+                                <Setter TargetName="frame" Property="Background" Value="{DynamicResource Surface}" />
+                                <Setter TargetName="feel" Property="On" Value="False" />
+                                <Setter Property="Foreground" Value="{DynamicResource TextPrimary}" />
+                            </Trigger>
+                            <!-- 打的字被擋下、沒存：白底紅框，格子留著打的字 -->
+                            <Trigger Property="local:Table.Bad" Value="True">
+                                <Setter TargetName="frame" Property="BorderBrush" Value="{DynamicResource Danger}" />
+                                <Setter TargetName="frame" Property="Background" Value="{DynamicResource Surface}" />
+                                <Setter TargetName="feel" Property="On" Value="False" />
+                                <Setter Property="Foreground" Value="{DynamicResource TextPrimary}" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Foreground" Value="{DynamicResource TextFaint}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- 格子裡打秘密的框（TableColumn.Secret）：跟 QuietCell 同一個樣子，裡面只有圓點；沒有字時寫範例（Tag） -->
+        <Style x:Key="SecretCell" TargetType="PasswordBox">
+            <Setter Property="Height" Value="24" />
+            <Setter Property="Padding" Value="4,0" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="FontFamily" Value="{DynamicResource MonoFont}" />
+            <Setter Property="Foreground" Value="{Binding (TextElement.Foreground), RelativeSource={RelativeSource AncestorType=Border}}" />
+            <Setter Property="CaretBrush" Value="{DynamicResource TextPrimary}" />
+            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="PasswordBox">
+                        <Border x:Name="frame" CornerRadius="4" BorderThickness="1" BorderBrush="Transparent" Background="Transparent">
+                            <Grid>
+                                <local:Feedback x:Name="feel" CornerRadius="3" Shrink="False" />
+                                <TextBlock x:Name="blank" Text="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}" Margin="{TemplateBinding Padding}" VerticalAlignment="Center"
+                                           FontFamily="{DynamicResource UiFont}" Foreground="{DynamicResource TextFaint}" TextTrimming="CharacterEllipsis" Visibility="Collapsed" />
+                                <ScrollViewer x:Name="PART_ContentHost" Margin="0" VerticalAlignment="Center" Focusable="False"
+                                              HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Hidden" />
+                            </Grid>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="local:Table.Blank" Value="True">
+                                <Setter TargetName="blank" Property="Visibility" Value="Visible" />
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="frame" Property="BorderBrush" Value="{DynamicResource Accent}" />
+                                <Setter TargetName="frame" Property="Background" Value="{DynamicResource Surface}" />
+                                <Setter TargetName="feel" Property="On" Value="False" />
+                                <Setter Property="Foreground" Value="{DynamicResource TextPrimary}" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Foreground" Value="{DynamicResource TextFaint}" />
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>

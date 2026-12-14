@@ -69,7 +69,7 @@ public partial class inspec
     /// <summary>[setting] 文字類的值（recentLayout 共用表格交出來的版面 JSON）；[prompt] 填進 InSpec 的值，空字串是沒填；[part] 操作員在歸檔視窗改成的料號</summary>
     public string? value { get; set; }
 
-    /// <summary>[alert] InSpec 對話框上的字</summary>
+    /// <summary>[alert] InSpec 對話框上的字；[archive][miss] 歸檔檔落地時寫不進去的每一個檔系統回報的原文（磁碟或網路資料夾不在、沒有權限、被鎖住），以；接起來；都寫得進去是空的</summary>
     public string? message { get; set; }
 
     /// <summary>[write] 寫入當下 InSpec 標題列上開著的量測程式名稱；沒開著是空的</summary>

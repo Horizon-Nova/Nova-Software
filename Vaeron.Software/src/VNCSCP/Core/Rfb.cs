@@ -1,5 +1,6 @@
 ﻿using System.Globalization;
 using System.IO;
+using System.IO.Compression;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
@@ -7,8 +8,10 @@ using System.Text;
 
 namespace VNCSCP.Core;
 
-/// <summary>跟機台上的 UltraVNC 講話：登入、建資料夾、一個一個送檔；不開檢視器、沒有視窗</summary>
+/// <summary>跟機台上的 UltraVNC 講話：登入、列資料夾、建資料夾、刪除、一個一個上傳與下載檔案、在機台的桌面上執行一行；不開檢視器、沒有視窗</summary>
 /// <remarks>協定依據：data\VNCSCP 的實測、舊版 VNCSCP 的 RfbHandshake、RfbFileTransferClient（舊版已刪，git 的 b76deee 還有），與 UltraVNC 原始碼（github.com/ultravnc/UltraVNC 的 winvnc\winvnc\vncclient.cpp、vncviewer\FileTransfer.cpp）：檔案傳輸的每一步照 UltraVNC Viewer 對機台報的那一版怎麼做。
+/// 檔案的修改時間在協定裡是 UTC、只到分鐘（機台用 FileTimeToSystemTime、SystemTimeToFileTime 直接換，不換成當地時間）：上傳照 UTC 送；下載照列資料夾讀到的那一個時刻設回本機的檔。
+/// UltraVNC 沒有「在機台上執行」的訊息（rfbCommand 只有建資料夾、刪除、改名）：<see cref="Run"/> 透過這條連線在機台的桌面上按鍵開「執行」視窗，機台做到哪一步用剪貼簿通知回來。
 /// 出錯就擲出 <see cref="Fault"/>：只帶事實（怎麼結束、停在哪一步、系統或機台給的原文、出事的資料夾或檔案），給人看的句子由 vncscp.vncscp_note 照它寫；按了取消就以取消結束，不換成 Fault。
 /// 不用計時器：連不上等 Windows 回報連線失敗才結束；連上之後每一步的逾時是這條連線本身的收送逾時（<see cref="Wait"/>）。
 /// 按了取消就關掉這條連線，卡在那一步的收送跟著停下，以取消往上走。收送在背景的執行緒上等，回報（reached、sent）回到呼叫的那一方的執行緒。</remarks>
@@ -100,6 +103,8 @@ public static class Rfb
         await Write(session, [1], token);
         var init = await Read(session, 24, token, "session", null);
         session.BytesPerPixel = Math.Max(1, init[4] / 8);
+        session.Width = (init[0] << 8) | init[1];
+        session.Height = (init[2] << 8) | init[3];
         await Skip(session, Math.Min(Number(init.AsSpan(20, 4).ToArray()), 4096), token, "session", null);
         await Write(session, [2, 0, 0, 2, .. Big(RawEncoding), .. Big(FTProtocolVersionEncoding)], token);
 
@@ -133,6 +138,7 @@ public static class Rfb
 
         // 版本 3 以後跟 Viewer 一樣說「檔案傳輸開著」：這段期間機台一直用登入桌面的使用者身分寫檔
         if (version >= SessionVersion) await Write(session, Compose(FileTransferSessionStart, 0, 0, null), token);
+        session.Sharing = true;
     }
 
     /// <summary>在打開了檔案傳輸的連線上，把一批檔送到遠端資料夾；子資料夾先建，再一個一個送；每送一塊回報累計送了多少位元組，每個檔結束回報它的結果</summary>
@@ -164,7 +170,8 @@ public static class Rfb
         foreach (var (local, relative) in files)
         {
             var info = new FileInfo(local);
-            var stamp = info.LastWriteTime.ToString("MM/dd/yyyy HH:mm", CultureInfo.InvariantCulture);
+            // 修改時間照 UTC 送：機台直接把它當 UTC 設回檔案（送當地時間的話，機台上會差一個時區）
+            var stamp = info.LastWriteTimeUtc.ToString(Stamp, CultureInfo.InvariantCulture);
             var offer = Compose(FileTransferOffer, 0, (uint)info.Length, names.GetBytes($"{root + relative},{stamp}"))
                 .Concat(Big((uint)(info.Length >> 32)))
                 .ToArray();
@@ -265,7 +272,7 @@ public static class Rfb
             var folder = (attributes & 0x10) != 0;
 
             if (name is "." or "..") continue;
-            entries.Add(new Entry(name, folder, false, folder ? null : size, written > 0 ? DateTime.FromFileTimeUtc(written) : null));
+            entries.Add(new Entry(name, folder, false, folder ? null : size, written > 0 ? DateTime.FromFileTimeUtc(written) : null, (attributes & 0x400) != 0));
         }
 
         return entries;
@@ -283,6 +290,335 @@ public static class Rfb
         var reply = await Until(session, session.Inbox!, message => message.ContentType == CommandReturn, token, "mkdir", dir);
 
         if (reply.Size == CannotCreate) throw new Fault("mkdir", "mkdir", dir, session.Names.GetString(reply.Data).TrimEnd('\0'));
+    }
+
+    /// <summary>在打開了檔案傳輸的連線上，把一個資料夾底下（含子資料夾）的每一項列出來：每一項的名稱是從那個資料夾起的相對路徑</summary>
+    /// <remarks>下載一個資料夾之前用它知道裡面有哪些檔、要先建哪些資料夾。連結到別處的資料夾（重新分析點）只列它本身、不走進去，才不會繞圈。
+    /// 那個資料夾本身列不出就以 list 結束；底下某一層列不出就跳過那一層，其他照列。</remarks>
+    /// <param name="session">打開了檔案傳輸的連線</param>
+    /// <param name="dir">機台上的資料夾，以 \ 結尾</param>
+    /// <param name="token">取消</param>
+    public static async Task<List<Entry>> Tree(Session session, string dir, CancellationToken token)
+    {
+        var found = new List<Entry>();
+        var waiting = new Queue<string>();
+        waiting.Enqueue(string.Empty);
+
+        // 一層一層列：資料夾記下來、排進去等著列；檔案記下來
+        while (waiting.Count > 0)
+        {
+            var under = waiting.Dequeue();
+            List<Entry> inside;
+
+            try
+            {
+                inside = await List(session, dir + under, token);
+            }
+            catch (Fault fault) when (fault.Outcome == "list" && under.Length > 0)
+            {
+                continue;
+            }
+
+            foreach (var one in inside)
+            {
+                found.Add(one with { Name = under + one.Name });
+                if (one.Folder && !one.Link) waiting.Enqueue(under + one.Name + "\\");
+            }
+        }
+
+        return found;
+    }
+
+    /// <summary>在打開了檔案傳輸的連線上，把機台上的一批檔一個一個下載到本機；每收一塊回報累計收了多少位元組，每個檔結束回報它的結果</summary>
+    /// <remarks>跟 UltraVNC Viewer 一樣：提出要哪一個檔（rfbFileTransferRequest，內容不壓縮），機台回檔頭（大小與修改時間；開不了那個檔時大小是 -1），回它「可以送了」，機台一塊一塊送，最後是結束或中止。
+    /// 每個檔先寫成旁邊的暫存檔，收完才換成它的名字、設回機台上的修改時間：收到一半停了不會留下半個檔，本機原本同名的檔也不會壞。
+    /// 機台開不了的檔（missing）、機台中止的檔（aborted）、本機寫不進去的檔（cannot-write）跳過，其他照下載；斷線、取消照原樣往上走，往上走之前那個檔已經收了一點，就先回報它收到一半（cut）。</remarks>
+    /// <param name="session">打開了檔案傳輸的連線</param>
+    /// <param name="files">要下載的檔：機台上的完整路徑、本機要存成的完整路徑、相對路徑、列資料夾時讀到的修改時間</param>
+    /// <param name="folders">先在本機建的每一個資料夾（空的資料夾也要有）</param>
+    /// <param name="got">每收一塊就回報一次累計位元組</param>
+    /// <param name="done">每個檔結束回報一次</param>
+    /// <param name="token">取消</param>
+    public static async Task Receive(Session session, IReadOnlyList<Want> files, IReadOnlyList<string> folders, Action<long> got, Action<Got> done, CancellationToken token)
+    {
+        using var hook = token.Register(session.Dispose);
+        var inbox = session.Inbox!;
+        var names = session.Names;
+        var total = 0L;
+
+        // 本機的資料夾先建好
+        foreach (var folder in folders)
+        {
+            Directory.CreateDirectory(folder);
+        }
+
+        // 一個一個下載：提出、等檔頭、回可以送了、一塊一塊收、結束
+        foreach (var want in files)
+        {
+            await Write(session, Compose(FileTransferRequest, 0, Uncompressed, names.GetBytes(want.Remote)), token);
+
+            // 機台回檔頭：檔名後面接「,月/日/年 時:分」（UTC）；開不了那個檔時大小的高低位都是 -1
+            var head = await Until(session, inbox, message => message.ContentType == FileHeader, token, "request", want.Remote);
+
+            if (head.Size == CannotCreate && head.High == CannotCreate)
+            {
+                done(new Got(want.Relative, 0, 0, "missing", "rfbFileHeader -1", want.Remote));
+                continue;
+            }
+
+            var bytes = ((long)head.High << 32) | head.Size;
+            var told = names.GetString(head.Data);
+            var comma = told.LastIndexOf(',');
+            DateTime? stamped = comma >= 0 && DateTime.TryParseExact(told[(comma + 1)..].Trim('\0', ' '), Stamp, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var at) ? at : null;
+
+            // 本機的暫存檔開不了（例：沒有權限、路徑太長）：跟機台說不收這個檔，跳過它
+            var part = want.Local + PartSuffix;
+            FileStream file;
+
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(want.Local)!);
+                file = new FileStream(part, FileMode.Create, FileAccess.Write, FileShare.None, Block, true);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or NotSupportedException)
+            {
+                await Write(session, Compose(FileHeader, 0, CannotCreate, null), token);
+                done(new Got(want.Relative, bytes, 0, "cannot-write", error.Message, want.Remote));
+                continue;
+            }
+
+            // 一塊一塊收；停在半路（取消、斷線）時這個檔已經收了一點，就先回報它收到一半，暫存檔拿掉，再照原樣往上走
+            var before = total;
+            var ended = "ok";
+
+            try
+            {
+                await using (file)
+                {
+                    await Write(session, Compose(FileHeader, 0, head.Size, null), token);
+
+                    while (true)
+                    {
+                        var piece = await Until(session, inbox, message => message.ContentType is FilePacket or EndOfFile or AbortFileTransfer, token, "receive", want.Remote);
+
+                        if (piece.ContentType == EndOfFile) break;
+
+                        if (piece.ContentType == AbortFileTransfer)
+                        {
+                            ended = "aborted";
+                            break;
+                        }
+
+                        var data = piece.Size == Zipped ? Inflate(piece.Data) : piece.Data;
+                        await file.WriteAsync(data, token);
+                        total += data.Length;
+                        got(total);
+                    }
+                }
+            }
+            catch (Exception)
+            {
+                File.Delete(part);
+                if (total > before) done(new Got(want.Relative, bytes, total - before, "cut", null, want.Remote));
+                throw;
+            }
+
+            // 機台中止了這個檔：暫存檔拿掉，跳過它
+            if (ended != "ok")
+            {
+                File.Delete(part);
+                done(new Got(want.Relative, bytes, total - before, ended, "rfbAbortFileTransfer", want.Remote));
+                continue;
+            }
+
+            // 收完：設回機台上的修改時間（列資料夾讀到的那一個；沒有就照檔頭寫的，只到分鐘），換成它的名字（本機同名的檔這時才蓋掉）
+            try
+            {
+                if ((want.Written ?? stamped) is { } written) File.SetLastWriteTimeUtc(part, written);
+                File.Move(part, want.Local, true);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                File.Delete(part);
+                done(new Got(want.Relative, bytes, total - before, "cannot-write", error.Message, want.Remote));
+                continue;
+            }
+
+            done(new Got(want.Relative, bytes, total - before, "ok", null, want.Remote));
+        }
+    }
+
+    /// <summary>在打開了檔案傳輸的連線上刪掉機台上的一個檔或一個資料夾（連裡面的東西）；機台刪不掉（CommandReturn 回 -1）以 delete 結束</summary>
+    /// <param name="session">打開了檔案傳輸的連線</param>
+    /// <param name="path">機台上的完整路徑（資料夾不以 \ 結尾）</param>
+    /// <param name="token">取消</param>
+    public static async Task Remove(Session session, string path, CancellationToken token)
+    {
+        using var hook = token.Register(session.Dispose);
+
+        await Write(session, Compose(Command, FileDelete, 0, session.Names.GetBytes(path + "\0")), token);
+        var reply = await Until(session, session.Inbox!, message => message.ContentType == CommandReturn, token, "delete", path);
+
+        if (reply.Size == CannotCreate) throw new Fault("delete", "delete", path, session.Names.GetString(reply.Data).TrimEnd('\0'));
+    }
+
+    /// <summary>在打開了檔案傳輸的連線上，請機台的桌面執行一行：開「執行」視窗、貼上那一行、按 Enter；等機台說開始了、做完了才回來</summary>
+    /// <remarks>UltraVNC 沒有執行的訊息，只能照人在機台前面的做法：按 Windows＋R 開「執行」視窗，那一行先放進機台的剪貼簿再按 Ctrl＋V 貼上（不一個字一個字打：機台的輸入法在中文模式時字母會被它吃掉），按 Enter。
+    /// 每一步都等機台送來的事件，不自己數時間。按鍵送得太早會落到原本在最前面的視窗，所以看著機台螢幕左下角那一塊（Windows 把「執行」視窗開在主螢幕工作區的左下角），照這三件事依序發生才往下做：
+    /// 一、按了 Windows＋R 之後那一塊冒出一個視窗那麼大的變化；二、那個視窗裡有游標在閃（鍵盤對著它的輸入框）；三、貼上之後游標那一列出現一行字那麼寬的變化。三件都看到才按 Enter。
+    /// 執行的那個檔自己把 <paramref name="started"/>、<paramref name="finished"/> 放進機台的剪貼簿，UltraVNC 把剪貼簿的字送過來（rfbServerCutText）就是通知。
+    /// 每一步最多等這條連線的那一步（10 秒）：等不到是 no-desktop（機台的桌面沒有照預期反應：被別的視窗擋住、Windows＋R 被停用、游標不閃、主螢幕不在最左邊、剪貼簿被關掉），視窗已經出來的話先按 Esc 關掉；
+    /// 開始之後等做完不限時間。檔案傳輸開著時 UltraVNC 不送剪貼簿，所以先說「檔案傳輸關了」，做完再說「開著」。
+    /// 機台的剪貼簿會被換成那一行與那兩句；UltraVNC 連線時機台的桌布會暫時不顯示。實測：UltraVNC 1.8.3（2026-12-14，Windows 11，注音輸入法中文模式）。</remarks>
+    /// <param name="session">打開了檔案傳輸的連線</param>
+    /// <param name="line">貼進「執行」視窗的那一行（只能有英數與符號）</param>
+    /// <param name="started">機台開始做時放進剪貼簿的那一句</param>
+    /// <param name="finished">機台做完時放進剪貼簿的那一句</param>
+    /// <param name="began">機台說開始了時叫一次</param>
+    /// <param name="stop">中斷正在跑的那一行（對機台按 Ctrl＋C），接著等它說做完</param>
+    /// <param name="token">取消：關掉連線，不等了</param>
+    public static async Task Run(Session session, string line, string started, string finished, Action began, CancellationToken stop, CancellationToken token)
+    {
+        using var hook = token.Register(session.Dispose);
+        var inbox = session.Inbox!;
+        using var wake = stop.Register(() => inbox.Arrived.Release());
+        var seen = new List<string>();
+
+        // 檔案傳輸先關：關著機台才送剪貼簿過來
+        if (session.Sharing && session.Version >= SessionVersion) await Write(session, Compose(FileTransferSessionEnd, 0, 0, null), token);
+        session.Sharing = false;
+
+        // 那一行放進機台的剪貼簿
+        var text = Encoding.ASCII.GetBytes(line);
+        await Write(session, [ClientCutText, 0, 0, 0, .. Big((uint)text.Length), .. text], token);
+
+        // 看機台螢幕左下角那一塊（「執行」視窗出現的地方）：先整塊要一次，收下它現在的樣子
+        var wide = Math.Min(session.Width, RunWide);
+        var high = Math.Min(session.Height, RunHigh);
+        var top = session.Height - high;
+        var patch = new Patch(0, top, wide, high, session.BytesPerPixel);
+        byte[] corner = [UpdateRequest, 1, 0, 0, (byte)(top >> 8), (byte)top, (byte)(wide >> 8), (byte)wide, (byte)(high >> 8), (byte)high];
+        byte[] whole = [UpdateRequest, 0, .. corner.AsSpan(2)];
+
+        lock (inbox)
+        {
+            inbox.Watch = patch;
+            inbox.Cuts.Clear();
+        }
+
+        await Write(session, whole, token);
+        await Await(inbox, () => patch.Based, Wait, token, "run-open", line);
+
+        // 等那一塊出現要的變化：每收完一則更新看一次從上次看過之後變了的範圍，是要的就回去；不是就再要一次那一塊（只要有變的）、接著等。
+        // 機台回一則才再要一則：UltraVNC 有時用手上還沒送的一則回掉剛提出的要求，不再要就等不到後面的變化。這一步（10 秒）等不到是 no-desktop
+        long turns;
+
+        lock (inbox)
+        {
+            turns = patch.Turns;
+            patch.Forget();
+        }
+
+        async Task<(int Left, int Top, int Right, int Bottom)> Shown(Func<(int Left, int Top, int Right, int Bottom), bool> wanted, string step)
+        {
+            var limit = DateTime.UtcNow + Wait;
+
+            while (true)
+            {
+                var left = limit - DateTime.UtcNow;
+
+                try
+                {
+                    if (left <= TimeSpan.Zero) throw new Fault("stalled", step, line);
+                    await Await(inbox, () => patch.Turns > turns, left, token, step, line);
+                }
+                catch (Fault fault) when (fault.Outcome == "stalled")
+                {
+                    throw new Fault("no-desktop", step, line);
+                }
+
+                (int Left, int Top, int Right, int Bottom)? box;
+
+                lock (inbox)
+                {
+                    turns = patch.Turns;
+                    box = patch.Changed;
+                    patch.Forget();
+                }
+
+                await Write(session, corner, token);
+
+                if (box is { } changed && wanted(changed)) return changed;
+            }
+        }
+
+        // 按 Windows＋R，等那一塊裡冒出一個視窗那麼大的變化（「執行」視窗出來了）；小的變化（例：工作列的圖示）不算，接著等
+
+        await Write(session, [.. Key(KeyWin, true), .. Key('r', true), .. Key('r', false), .. Key(KeyWin, false), .. corner], token);
+        var dialog = await Shown(box => box.Right - box.Left >= DialogWide && box.Bottom - box.Top >= DialogHigh, "run-open");
+
+        try
+        {
+            // 等那個視窗裡的游標閃一下（一條細細的直線）：游標在閃，鍵盤就是對著那個視窗的輸入框；視窗還在長出來的大變化算進視窗的範圍
+            var caret = await Shown(box =>
+            {
+                var grown = box.Right - box.Left >= DialogWide && box.Bottom - box.Top >= DialogHigh;
+                if (grown) dialog = (Math.Min(dialog.Left, box.Left), Math.Min(dialog.Top, box.Top), Math.Max(dialog.Right, box.Right), Math.Max(dialog.Bottom, box.Bottom));
+                return box.Right - box.Left < CaretWide && box.Bottom - box.Top is >= CaretLow and <= CaretHigh
+                    && box.Left >= dialog.Left && box.Right <= dialog.Right && box.Top >= dialog.Top && box.Bottom <= dialog.Bottom;
+            }, "run-open");
+
+            // 貼上那一行，等游標那一列出現一行字那麼寬的變化（貼進去了）才按 Enter：字沒有出現在那一列就不按
+            await Write(session, [.. Key(KeyControl, true), .. Key('v', true), .. Key('v', false), .. Key(KeyControl, false), .. corner], token);
+            await Shown(box => box.Right - box.Left >= PastedWide && box.Top >= caret.Top - CaretWide && box.Bottom <= caret.Bottom + CaretWide, "run-paste");
+            await Write(session, [.. Key(KeyEnter, true), .. Key(KeyEnter, false)], token);
+        }
+        catch (Fault fault) when (fault.Outcome == "no-desktop")
+        {
+            // 視窗出來了卻沒辦法在裡面打字：把它關掉（Esc），不留在機台的畫面上
+            await Write(session, [.. Key(KeyEscape, true), .. Key(KeyEscape, false)], token);
+            throw;
+        }
+
+        lock (inbox)
+        {
+            inbox.Watch = null;
+        }
+
+        // 等機台說開始了（做得很快的只會收到做完的那一句）
+        bool Said(string wanted)
+        {
+            while (inbox.Cuts.TryDequeue(out var cut)) seen.Add(cut);
+            return seen.Any(one => one.Contains(wanted, StringComparison.Ordinal));
+        }
+
+        try
+        {
+            await Await(inbox, () => Said(started) || Said(finished), Wait, token, "run-start", line);
+        }
+        catch (Fault fault) when (fault.Outcome == "stalled")
+        {
+            throw new Fault("no-desktop", "run-start", line);
+        }
+
+        began();
+
+        // 等機台說做完了：不限時間。使用者要中斷（stop）就對機台按一次 Ctrl＋C（那時在最前面的是剛開的命令列視窗），指令被中斷後機台照樣說做完了
+        var pressed = false;
+
+        while (true)
+        {
+            await Await(inbox, () => Said(finished) || (stop.IsCancellationRequested && !pressed), null, token, "run-done", line);
+
+            if (Said(finished)) break;
+
+            pressed = true;
+            await Write(session, [.. Key(KeyControl, true), .. Key('c', true), .. Key('c', false), .. Key(KeyControl, false)], token);
+        }
+
+        // 檔案傳輸再開：接著要下載結果
+        if (session.Version >= SessionVersion) await Write(session, Compose(FileTransferSessionStart, 0, 0, null), token);
+        session.Sharing = true;
     }
 
     /// <summary>到一台機台的一條連線：先建出來交給 Login 連上、登入，Open 打開檔案傳輸，用完就關；按了取消時也由它關掉</summary>
@@ -309,12 +645,36 @@ public static class Rfb
         /// <summary>機台送來、湊成一則一則的訊息；Open 之後才有</summary>
         internal Inbox? Inbox { get; set; }
 
+        /// <summary>機台畫面的寬（像素）；Open 之後才有</summary>
+        public int Width { get; internal set; }
+
+        /// <summary>機台畫面的高（像素）；Open 之後才有</summary>
+        public int Height { get; internal set; }
+
+        /// <summary>跟機台說過「檔案傳輸開著」：這段期間機台不送剪貼簿過來</summary>
+        internal bool Sharing { get; set; }
+
         /// <summary>連上之後拿出資料流</summary>
         public NetworkStream Open() => Stream = Client.GetStream();
 
-        /// <summary>關掉連線；關過再關不會怎樣</summary>
-        public void Dispose() => Client.Dispose();
+        /// <summary>關掉連線；關過再關不會怎樣。收的那一條執行緒在等看的那一邊拿走訊息的話，叫醒它讓它結束</summary>
+        public void Dispose()
+        {
+            if (Inbox is { } inbox)
+            {
+                lock (inbox)
+                {
+                    inbox.Closed = true;
+                    Monitor.PulseAll(inbox);
+                }
+            }
+
+            Client.Dispose();
+        }
     }
+
+    /// <summary>UltraVNC 收檔時先寫成這個開頭的暫存名稱，收完才改成原名；改不過去時暫存檔留在機台上</summary>
+    public const string Partial = "!UVNCPFT-";
 
     /// <summary>送出的一個檔的結果</summary>
     /// <param name="Relative">在遠端資料夾底下的相對路徑</param>
@@ -331,7 +691,24 @@ public static class Rfb
     /// <param name="Drive">是磁碟</param>
     /// <param name="Size">檔案大小；資料夾、磁碟是 null</param>
     /// <param name="Written">修改時間（UTC）；磁碟是 null</param>
-    public sealed record Entry(string Name, bool Folder, bool Drive, long? Size, DateTime? Written);
+    /// <param name="Link">是連結到別處的資料夾或檔（重新分析點）</param>
+    public sealed record Entry(string Name, bool Folder, bool Drive, long? Size, DateTime? Written, bool Link = false);
+
+    /// <summary>要下載的一個檔</summary>
+    /// <param name="Remote">機台上的完整路徑</param>
+    /// <param name="Local">本機要存成的完整路徑</param>
+    /// <param name="Relative">從勾選的那一項起的相對路徑（紀錄照它寫）</param>
+    /// <param name="Written">列資料夾時讀到的修改時間（UTC）；沒有是 null</param>
+    public sealed record Want(string Remote, string Local, string Relative, DateTime? Written);
+
+    /// <summary>下載的一個檔的結果</summary>
+    /// <param name="Relative">從勾選的那一項起的相對路徑</param>
+    /// <param name="Bytes">這個檔多大（機台回的；開不了是 0）</param>
+    /// <param name="Received">收到了幾個位元組</param>
+    /// <param name="Outcome">ok 下載到了；missing 機台開不了這個檔；aborted 機台中止；cannot-write 本機寫不進去；cut 收到一半停了</param>
+    /// <param name="Reply">機台回的代碼，或本機寫不進去時系統給的原因；下載到了是 null</param>
+    /// <param name="Remote">機台上的完整路徑</param>
+    public sealed record Got(string Relative, long Bytes, long Received, string Outcome, string? Reply, string Remote);
 
     /// <summary>沒成功的那一次的事實：怎麼結束、停在哪一步、跟著的原文或對象、收到的回覆；句子由 vncscp.vncscp_note 照它寫</summary>
     /// <param name="outcome">怎麼結束的，代碼見 vncscp.outcome 的說明</param>
@@ -383,8 +760,11 @@ public static class Rfb
         {
             while (inbox.Ready.TryDequeue(out var message))
             {
-                if (message.ContentType == AbortFileTransfer) throw new Fault("aborted", step, Utf8.GetString(message.Data).TrimEnd('\0'));
+                // 收了一則：收的那一條執行緒可以接著收
+                Monitor.PulseAll(inbox);
+
                 if (wanted?.Invoke(message) == true) return message;
+                if (message.ContentType == AbortFileTransfer) throw new Fault("aborted", step, Utf8.GetString(message.Data).TrimEnd('\0'));
             }
 
             token.ThrowIfCancellationRequested();
@@ -417,6 +797,12 @@ public static class Rfb
                     }
 
                     inbox.Arrived.Release();
+
+                    // 下載大檔時機台送得比本機寫得快：湊好還沒看的超過一批就先不收，等看的那一邊拿走（連線關了也放行）
+                    lock (inbox)
+                    {
+                        while (inbox.Ready.Count > Backlog && !inbox.Closed) Monitor.Wait(inbox);
+                    }
                 }
             }
             catch (Exception error) when (error is IOException or ObjectDisposedException or InvalidOperationException)
@@ -450,7 +836,22 @@ public static class Rfb
                 var width = (held[4] << 8) | held[5];
                 var height = (held[6] << 8) | held[7];
                 var encoding = Number([.. held.GetRange(8, 4)]);
-                inbox.Skip = encoding == 0 ? (long)width * height * inbox.BytesPerPixel : encoding == 1 ? 4 : throw new Fault("odd-encoding", null, $"{encoding}");
+                var left = (held[0] << 8) | held[1];
+                var top = (held[2] << 8) | held[3];
+                var bytes = encoding == 0 ? (long)width * height * inbox.BytesPerPixel : encoding == 1 ? 4 : throw new Fault("odd-encoding", null, $"{encoding}");
+
+                // 碰到 Run 要看的那一塊的：整個矩形到齊了，把落在那一塊裡的部分拿來跟上一次的比，記下哪裡變了；其他的照長度丟掉
+                if (inbox.Watch is { } watch && encoding == 0 && watch.Meets(left, top, width, height))
+                {
+                    if (held.Count < 12 + bytes) return;
+                    watch.Take(left, top, width, height, held, 12, inbox.BytesPerPixel);
+                    held.RemoveRange(0, 12 + (int)bytes);
+                    inbox.Rects--;
+                    if (inbox.Rects == 0) watch.Turns++;
+                    continue;
+                }
+
+                inbox.Skip = bytes;
                 held.RemoveRange(0, 12);
                 inbox.Rects--;
                 continue;
@@ -461,14 +862,17 @@ public static class Rfb
             switch (held[0])
             {
                 // 檔案傳輸：type、contentType、contentParam（2 個位元組，UltraVNC 照它自己的位元組順序直接放，Windows 是小的在前）、size、length，再來是 length 個位元組的內容；太長的只留頭、內容丟掉
+                // 下載時機台回的檔頭（rfbFileHeader）在內容後面多 4 個位元組：檔案大小的高位（不算在 length 裡）
                 case FileTransfer:
                     if (held.Count < 12) return;
                     var size = Number([.. held.GetRange(4, 4)]);
                     var length = Number([.. held.GetRange(8, 4)]);
                     var kept = length <= MaxKept;
-                    if (kept && held.Count < 12 + length) return;
-                    inbox.Ready.Enqueue(new Message(held[1], (ushort)(held[2] | (held[3] << 8)), size, length, kept ? [.. held.GetRange(12, (int)length)] : []));
-                    held.RemoveRange(0, kept ? 12 + (int)length : 12);
+                    var more = held[1] == FileHeader && kept ? 4 : 0;
+                    if (kept && held.Count < 12 + length + more) return;
+                    var high = more > 0 ? Number([.. held.GetRange(12 + (int)length, 4)]) : 0;
+                    inbox.Ready.Enqueue(new Message(held[1], (ushort)(held[2] | (held[3] << 8)), size, length, kept ? [.. held.GetRange(12, (int)length)] : [], high));
+                    held.RemoveRange(0, kept ? 12 + (int)length + more : 12);
                     inbox.Skip = kept ? 0 : length;
                     break;
 
@@ -476,6 +880,7 @@ public static class Rfb
                 case FramebufferUpdate:
                     if (held.Count < 4) return;
                     inbox.Rects = (held[2] << 8) | held[3];
+
                     held.RemoveRange(0, 4);
                     break;
 
@@ -485,17 +890,91 @@ public static class Rfb
                     held.RemoveAt(0);
                     break;
 
-                // 剪貼簿：type、pad、長度，再來是字
+                // 剪貼簿：type、pad、長度，再來是字（機台的系統字碼頁，換行只有 LF）；放得下的留著給 Run 看，太長的丟掉
                 case CutText:
                     if (held.Count < 8) return;
-                    inbox.Skip = Number([.. held.GetRange(4, 4)]);
+                    var cut = Number([.. held.GetRange(4, 4)]);
+                    var whole = cut <= MaxCut;
+                    if (whole && held.Count < 8 + cut) return;
+                    if (whole) inbox.Cuts.Enqueue(Encoding.Latin1.GetString([.. held.GetRange(8, (int)cut)]));
+                    held.RemoveRange(0, whole ? 8 + (int)cut : 8);
+                    inbox.Skip = whole ? 0 : cut;
+                    break;
+
+                // 畫面大小換了：type、pad、寬、高
+                case ResizeFrameBuffer:
+                    if (held.Count < 6) return;
+                    held.RemoveRange(0, 6);
+                    break;
+
+                // 文字交談：type、pad、長度，再來是字；長度是開、關、結束的代碼時後面沒有字
+                case TextChat:
+                    if (held.Count < 8) return;
+                    var chat = Number([.. held.GetRange(4, 4)]);
                     held.RemoveRange(0, 8);
+                    inbox.Skip = chat >= 0xFFFFFFFD ? 0 : chat;
+                    break;
+
+                // 機台的狀態（例：遠端輸入開或關）：固定 12 個位元組
+                case ServerState:
+                    if (held.Count < 12) return;
+                    held.RemoveRange(0, 12);
                     break;
 
                 default:
                     throw new Fault("odd-message", null, $"{held[0]}");
             }
         }
+    }
+
+    /// <summary>等到一件事成立：收的那一條執行緒每收到一段就叫醒這裡看一次；給了上限而等過頭是 stalled，收的那一邊斷了是 closed（照這一步、這個對象）</summary>
+    /// <param name="ready">成立了沒（在鎖著收進來的訊息時看）</param>
+    /// <param name="limit">最多等多久；null 是不限</param>
+    private static async Task Await(Inbox inbox, Func<bool> ready, TimeSpan? limit, CancellationToken token, string step, string? subject)
+    {
+        while (true)
+        {
+            lock (inbox)
+            {
+                if (ready()) return;
+
+                token.ThrowIfCancellationRequested();
+
+                if (inbox.Failed is { } failed)
+                {
+                    throw failed switch
+                    {
+                        Fault { Outcome: "odd-encoding" or "odd-message" } fault => fault,
+                        { InnerException: SocketException socket } => new Fault("closed", step, subject, Said(socket)),
+                        _ => new Fault("closed", step, subject),
+                    };
+                }
+            }
+
+            try
+            {
+                if (!await inbox.Arrived.WaitAsync(limit ?? Timeout.InfiniteTimeSpan, token)) throw new Fault("stalled", step, subject);
+            }
+            catch (OperationCanceledException)
+            {
+                throw new OperationCanceledException(token);
+            }
+        }
+    }
+
+    /// <summary>一則按鍵訊息：type、按下或放開、pad、鍵的代碼</summary>
+    private static byte[] Key(uint key, bool down) =>
+        [KeyEvent, (byte)(down ? 1 : 0), 0, 0, .. Big(key)];
+
+    /// <summary>把 zlib 壓過的一塊解開</summary>
+    private static byte[] Inflate(byte[] packed)
+    {
+        using var source = new ZLibStream(new MemoryStream(packed), CompressionMode.Decompress);
+        using var plain = new MemoryStream();
+
+        source.CopyTo(plain);
+
+        return plain.ToArray();
     }
 
     /// <summary>組一則檔案傳輸訊息：type、contentType、contentParam（小的在前，跟 UltraVNC 一樣不換位元組順序）、size、length、資料</summary>
@@ -659,15 +1138,90 @@ public static class Rfb
         /// <summary>湊好了的檔案傳輸訊息</summary>
         public Queue<Message> Ready { get; } = new();
 
-        /// <summary>湊好一則（或收的那一邊停了）就放一次</summary>
+        /// <summary>機台送來的剪貼簿的字，一次一則</summary>
+        public Queue<string> Cuts { get; } = new();
+
+        /// <summary>Run 正在看的那一塊畫面；沒在看是 null</summary>
+        public Patch? Watch { get; set; }
+
+        /// <summary>連線關了：收的那一條執行緒不必再等</summary>
+        public bool Closed { get; set; }
+
+        /// <summary>收到一段（或收的那一邊停了）就放一次</summary>
         public SemaphoreSlim Arrived { get; } = new(0);
 
         /// <summary>收的那一邊為什麼停了；還在收是 null</summary>
         public Exception? Failed { get; set; }
     }
 
+    /// <summary>機台畫面上的一塊（Run 用它等「執行」視窗）：留著上一次收到的樣子，新的一塊到了就比出哪裡變了</summary>
+    /// <param name="left">這一塊的左邊（像素）</param>
+    /// <param name="top">這一塊的上邊</param>
+    /// <param name="wide">寬</param>
+    /// <param name="high">高</param>
+    /// <param name="depth">每像素幾位元組</param>
+    internal sealed class Patch(int left, int top, int wide, int high, int depth)
+    {
+        private readonly byte[] pixels = new byte[wide * high * depth];
+
+        /// <summary>整塊收到過一次了：之後才比得出哪裡變了</summary>
+        public bool Based { get; private set; }
+
+        /// <summary>收完幾則落在這一塊裡的畫面更新</summary>
+        public long Turns { get; set; }
+
+        /// <summary>上一次清掉之後變了的範圍（這一塊裡的座標）；沒變是 null</summary>
+        public (int Left, int Top, int Right, int Bottom)? Changed { get; private set; }
+
+        /// <summary>忘掉變了的範圍：接下來只看從現在起變的</summary>
+        public void Forget() => Changed = null;
+
+        /// <summary>那一個矩形有一部分落在這一塊裡</summary>
+        public bool Meets(int x, int y, int width, int height) =>
+            x < left + wide && x + width > left && y < top + high && y + height > top;
+
+        /// <summary>收下一個矩形的像素：跟留著的比，記下變了的範圍，再換成新的</summary>
+        /// <param name="held">收到的位元組</param>
+        /// <param name="at">像素從哪裡開始</param>
+        public void Take(int x, int y, int width, int height, List<byte> held, int at, int bytes)
+        {
+            // 矩形落在這一塊裡的那幾欄、那幾列
+            var fromX = Math.Max(x, left);
+            var toX = Math.Min(x + width, left + wide);
+            var fromY = Math.Max(y, top);
+            var toY = Math.Min(y + height, top + high);
+            var row = new byte[(toX - fromX) * bytes];
+
+            for (var line = fromY; line < toY; line++)
+            {
+                held.CopyTo(at + ((line - y) * width + (fromX - x)) * bytes, row, 0, row.Length);
+                var kept = pixels.AsSpan(((line - top) * wide + (fromX - left)) * depth, row.Length);
+
+                if (Based && !kept.SequenceEqual(row))
+                {
+                    // 這一列哪幾個像素變了
+                    var first = 0;
+                    var last = toX - fromX - 1;
+
+                    while (first < last && kept.Slice(first * bytes, bytes).SequenceEqual(row.AsSpan(first * bytes, bytes))) first++;
+                    while (last > first && kept.Slice(last * bytes, bytes).SequenceEqual(row.AsSpan(last * bytes, bytes))) last--;
+
+                    var now = (Left: fromX - left + first, Top: line - top, Right: fromX - left + last, Bottom: line - top);
+                    Changed = Changed is { } was
+                        ? (Math.Min(was.Left, now.Left), Math.Min(was.Top, now.Top), Math.Max(was.Right, now.Right), Math.Max(was.Bottom, now.Bottom))
+                        : now;
+                }
+
+                row.CopyTo(kept);
+            }
+
+            Based |= fromX == left && toX == left + wide && fromY == top && toY == top + high;
+        }
+    }
+
     /// <summary>一則檔案傳輸訊息</summary>
-    internal sealed record Message(byte ContentType, ushort ContentParam, uint Size, uint Length, byte[] Data);
+    /// <param name="High">下載時機台回的檔頭才有：檔案大小的高位</param>
+    internal sealed record Message(byte ContentType, ushort ContentParam, uint Size, uint Length, byte[] Data, uint High = 0);
 
     #endregion
 
@@ -701,13 +1255,56 @@ public static class Rfb
     /// <summary>收到的訊息內容超過這麼長就讀掉不留</summary>
     private const uint MaxKept = 1 << 20;
 
+    /// <summary>機台送來的剪貼簿的字超過這麼長就讀掉不留（Run 等的那幾句都很短）</summary>
+    private const uint MaxCut = 1 << 16;
+
+    /// <summary>湊好還沒看的檔案傳輸訊息最多留幾則，超過就先不收（下載時一則最多 32 KB 多一點）</summary>
+    private const int Backlog = 256;
+
+    /// <summary>下載中的檔在本機先叫什麼：要存成的名字後面接它，收完才換回來</summary>
+    private const string PartSuffix = ".vncscp-part";
+
+    /// <summary>等「執行」視窗時看機台螢幕左下角多大一塊（像素）：Windows 把「執行」視窗開在主螢幕工作區的左下角</summary>
+    private const int RunWide = 960;
+    private const int RunHigh = 600;
+
+    /// <summary>那一塊裡的變化至少這麼大才算冒出一個視窗（「執行」視窗在 100% 縮放大約 400 × 200）</summary>
+    private const int DialogWide = 200;
+    private const int DialogHigh = 100;
+
+    /// <summary>游標閃一下的變化：比這個窄、高度在這兩個數之間（100% 縮放是 1 × 15 左右，縮放 200% 也在裡面）</summary>
+    private const int CaretWide = 6;
+    private const int CaretLow = 8;
+    private const int CaretHigh = 80;
+
+    /// <summary>游標那一列的變化至少這麼寬才算貼上了一行字</summary>
+    private const int PastedWide = 40;
+
+    /// <summary>協定裡修改時間的寫法（UTC，只到分鐘）</summary>
+    private const string Stamp = "MM/dd/yyyy HH:mm";
+
     private const byte VncAuthentication = 2;
     private const byte FramebufferUpdate = 0;
     private const byte Bell = 2;
     private const byte CutText = 3;
+    private const byte ResizeFrameBuffer = 4;
+    private const byte TextChat = 11;
     private const byte KeepAlive = 13;
+    private const byte ServerState = 0xAD;
+
+    /// <summary>用戶端送的：要一塊畫面、按鍵、剪貼簿的字</summary>
+    private const byte UpdateRequest = 3;
+    private const byte KeyEvent = 4;
+    private const byte ClientCutText = 6;
+
+    /// <summary>按鍵的代碼（X11 keysym）：Windows 鍵、Ctrl、Enter；字母就是它的小寫字元</summary>
+    private const uint KeyWin = 0xFFEB;
+    private const uint KeyControl = 0xFFE3;
+    private const uint KeyEnter = 0xFF0D;
+    private const uint KeyEscape = 0xFF1B;
     private const byte FileTransfer = 7;
     private const byte FileTransferRequest = 3;
+    private const byte FileHeader = 4;
     private const byte FileTransferAccess = 14;
     private const byte FileTransferSessionStart = 15;
     private const byte FileTransferSessionEnd = 16;
@@ -723,6 +1320,7 @@ public static class Rfb
     private const byte Command = 10;
     private const byte CommandReturn = 11;
     private const byte DirCreate = 1;
+    private const byte FileDelete = 4;
     private const byte DirContentRequest = 1;
     private const byte DirPacket = 2;
 
@@ -741,6 +1339,12 @@ public static class Rfb
     /// <summary>資料夾在但讀不到（rfbADirInaccessible，新版 UltraVNC）</summary>
     private const ushort DirInaccessible = 18;
     private const uint CannotCreate = 0xFFFFFFFF;
+
+    /// <summary>下載時送進請求的 size：0 是內容不壓縮</summary>
+    private const uint Uncompressed = 0;
+
+    /// <summary>下載時機台回的那一塊是 zlib 壓過的（FilePacket 的 size）</summary>
+    private const uint Zipped = 1;
 
     #endregion
 }

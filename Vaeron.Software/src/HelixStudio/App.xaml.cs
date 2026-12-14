@@ -169,7 +169,7 @@ public partial class App : Application
         // 已經擺好畫面的視窗才有地方掛（視窗開到一半出錯時，它還沒有 Model）
         var shown = Windows.OfType<MainWindow>().Where(one => one.DataContext is CatalogLogic.ShellView).ToList();
 
-        // 連不上資料庫（整條例外鏈裡有資料庫或連線的錯）掛「連不上資料庫」那一條，停到重試讀到；其他的掛「出錯了」那一條：哪一個動作沒做完、真正的原因、日誌裡那一筆
+        // 連不上資料庫（整條例外鏈裡有資料庫或連線的錯）掛「連不上資料庫」那一條，停到讀到資料；其他的掛「出錯了」那一條：哪一個動作沒做完、真正的原因、日誌裡那一筆
         var unreachable = Unreachable(e.Exception);
 
         shown.Where(_ => unreachable).ToList().ForEach(one => one.Fail(Cause(e.Exception).Message));
@@ -201,7 +201,7 @@ public partial class App : Application
             .ForEach(one => ExceptionDispatchInfo.Capture(one).Throw());
     }
 
-    /// <summary>讀不到、寫不進資料庫：原文掛到主視窗頂端（停到重試讀到為止）；哪一條執行緒呼叫都可以</summary>
+    /// <summary>讀不到、寫不進資料庫：原文掛到主視窗頂端（停到讀到資料為止）；哪一條執行緒呼叫都可以</summary>
     /// <param name="detail">系統回報的原文</param>
     public static void Report(string detail) =>
         Current?.Dispatcher.BeginInvoke(() => Current.Windows.OfType<MainWindow>().Where(one => one.DataContext is CatalogLogic.ShellView).ToList().ForEach(one => one.Fail(detail)));

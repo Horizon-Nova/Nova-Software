@@ -16,6 +16,11 @@
     <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.3" />
   </ItemGroup>
 
+  <!-- 終端機上傳到機台執行的那個檔：放進組件，執行時由 VncscpStore 寫成檔再上傳 -->
+  <ItemGroup>
+    <EmbeddedResource Include="Assets\run.cmd" />
+  </ItemGroup>
+
   <ItemGroup>
     <ProjectReference Include="..\HelixStudio.Contract\HelixStudio.Contract.csproj" Private="false" />
   </ItemGroup>

@@ -66,9 +66,10 @@
                 </Setter>
             </Style>
 
-            <!-- 量測程式的一列：最矮 32；點一列是選它，點兩下就執行；選中的淡藍底、深藍字 -->
+            <!-- 量測程式的一列：最矮 32；點一列是選它，點兩下就執行；選中的淡藍底、深藍字；報讀與自動化工具讀到的名稱是檔名 -->
             <Style x:Key="ProgramRow" TargetType="ListBoxItem">
                 <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+                <Setter Property="AutomationProperties.Name" Value="{Binding program_name}" />
                 <Setter Property="HorizontalContentAlignment" Value="Stretch" />
                 <EventSetter Event="MouseDoubleClick" Handler="RunTwice" />
                 <Setter Property="Template">
@@ -149,7 +150,7 @@
                                 <Button Grid.Column="2" Content="清除" Style="{StaticResource PlainButton}" Margin="8,0,0,0" Click="Clear" />
                             </Grid>
 
-                            <!-- 條碼下面平常不寫字；含「_」才寫原因 -->
+                            <!-- 條碼下面平常不寫字；含「_」才寫原因（vw_inspec 寫好的那一句） -->
                             <Grid Margin="0,4,0,0">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="Auto" SharedSizeGroup="Label" />
@@ -165,7 +166,7 @@
                                         </Style.Triggers>
                                     </Style>
                                 </Grid.Style>
-                                <TextBlock Grid.Column="1" Text="條碼裡有不允許的字元「_」，沒有填入欄位。" Foreground="{DynamicResource Danger}" TextWrapping="Wrap" LineHeight="{DynamicResource TextLine}" />
+                                <TextBlock Grid.Column="1" Text="{Binding barcode_fault}" Foreground="{DynamicResource Danger}" TextWrapping="Wrap" LineHeight="{DynamicResource TextLine}" />
                             </Grid>
 
                             <Border Height="1" Background="{DynamicResource HairLine}" Margin="0,12,0,4" />
@@ -702,9 +703,24 @@
                         </StackPanel>
                     </ScrollViewer>
 
+                    <!-- 左下角的勾選框：下次跑完要不要顯示結果（跟設定頁的「跑完顯示結果」是同一項），真的跑了一次才有；右邊是關閉 -->
                     <Border Grid.Row="2" BorderBrush="{DynamicResource HairLine}" BorderThickness="0,1,0,0" Padding="16,8" MinHeight="48">
-                        <Button x:Name="CloseButton" Content="關閉" Style="{StaticResource PlainButton}" HorizontalAlignment="Right" VerticalAlignment="Center"
-                                Click="CloseResult" />
+                        <Grid>
+                            <CheckBox IsChecked="{Binding enabled}" Content="跑完顯示結果" HorizontalAlignment="Left" VerticalAlignment="Center" Click="ResultDisplay">
+                                <CheckBox.Style>
+                                    <Style TargetType="CheckBox" BasedOn="{StaticResource SettingCheck}">
+                                        <Setter Property="Visibility" Value="Collapsed" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding ran}" Value="True">
+                                                <Setter Property="Visibility" Value="Visible" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </CheckBox.Style>
+                            </CheckBox>
+                            <Button x:Name="CloseButton" Content="關閉" Style="{StaticResource PlainButton}" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                    Click="CloseResult" />
+                        </Grid>
                     </Border>
                 </Grid>
             </Border>

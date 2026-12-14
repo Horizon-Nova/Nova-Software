@@ -1,5 +1,5 @@
 -- VNCSCP：遠端路徑存之前的檢查，照順序只回第一條不過的原因；過了（或空的，就是還沒填）是空值
--- 改遠端路徑、機台上的資料夾的「設成遠端路徑」都照它；D:\ 等其他磁碟的根目錄照收；最後一段看副檔名判斷是不是檔案
+-- 在機台那一列改遠端路徑、走進機台上的資料夾都照它；D:\ 等其他磁碟的根目錄照收；最後一段看副檔名判斷是不是檔案
 CREATE FUNCTION vncscp.vncscp_path_fault(raw text) RETURNS text
 LANGUAGE sql IMMUTABLE AS $$
     SELECT CASE

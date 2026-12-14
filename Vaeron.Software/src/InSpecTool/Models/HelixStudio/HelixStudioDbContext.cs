@@ -48,7 +48,7 @@ public partial class HelixStudioDbContext : DbContext
             entity.Property(e => e.export).HasComment("[write] InSpec 寫出的這一筆內容（:BEGIN、:END 之間那一段）");
             entity.Property(e => e.fields).HasComment("[run] 按下執行時每一個欄位的值；[write] 寫入當下量測頁每一個欄位的值；欄位名稱 → 值");
             entity.Property(e => e.file_at).HasComment("[program] 量測程式的修改時刻；[write] InSpec 寫入那個檔的時刻");
-            entity.Property(e => e.message).HasComment("[alert] InSpec 對話框上的字");
+            entity.Property(e => e.message).HasComment("[alert] InSpec 對話框上的字；[archive][miss] 歸檔檔落地時寫不進去的每一個檔系統回報的原文（磁碟或網路資料夾不在、沒有權限、被鎖住），以；接起來；都寫得進去是空的");
             entity.Property(e => e.mode).HasComment("[field] fill＝直接填；confirm＝先確認再填");
             entity.Property(e => e.name).HasComment("[field] 欄位名稱；設定頁的輸入框 MaxLength 也是 50");
             entity.Property(e => e.number).HasComment("[setting] 數字類的值：interval 條碼停止輸入多久後開始解析（毫秒）、leftWidth px；[program] 量測程式的位元組數");
@@ -78,6 +78,7 @@ public partial class HelixStudioDbContext : DbContext
             entity.Property(e => e.archived).HasComment("[run][result] 歸檔了");
             entity.Property(e => e.archiving).HasComment("[run] 要自動歸檔：InSpec 寫出了東西、沒按停止、有可以寫的檔；[pending] 有可以寫的檔");
             entity.Property(e => e.barcode).HasComment("[state] 條碼框的字：照條碼填欄位、照畫面時是條碼框原樣；條碼跟著欄位時是每一格的值以 | 接起來（前面加 |，後面沒填的不補，全空是空字串）");
+            entity.Property(e => e.barcode_fault).HasComment("[state] 條碼擋下時寫在條碼下面的那一句（條碼含 _）；沒擋下是空的");
             entity.Property(e => e.blank).HasComment("[state] 交進來的 InSpec 寫入的檔有寫完的內容（讀回來之後要清空）");
             entity.Property(e => e.blocked).HasComment("[state] 條碼含不允許的字元 _，擋下（每一欄清空）");
             entity.Property(e => e.changed_text).HasComment("[program] 修改時刻 YYYY-MM-DD HH24:MI");
@@ -89,9 +90,9 @@ public partial class HelixStudioDbContext : DbContext
             entity.Property(e => e.down_id).HasComment("[field][row] 下面那一欄的編號；最後一欄、還沒存過的新的一列是空的（不能下移）");
             entity.Property(e => e.editable).HasComment("[field] 量測頁上可否改");
             entity.Property(e => e.elapsed_text).HasComment("[result] 跑完的結果標題旁的秒數「9.6 秒」；沒有收尾是空字串");
-            entity.Property(e => e.enabled).HasComment("[setting] 開關類的值（showResult）");
+            entity.Property(e => e.enabled).HasComment("[setting] 開關類的值（showResult）；[result] 「跑完顯示結果」現在開著沒有（結果左下角的勾選框照它勾）");
             entity.Property(e => e.export).HasComment("[run][pending][block] InSpec 寫出的這一筆內容；沒寫出東西是空的");
-            entity.Property(e => e.fault).HasComment("[pending] 歸檔視窗寫不成的原因（路徑是空的、有一層超過上限、上一次找不到磁碟而且之後沒改過），沒有是空的；[state] 執行開不了的原因（「直接填」的欄位空著、量測程式不在或是空的），交了要執行的量測程式才有");
+            entity.Property(e => e.fault).HasComment("[pending] 歸檔視窗寫不成的原因（路徑是空的、有一層超過上限、上一次找不到磁碟而且之後沒改過），沒有是空的；[state] 執行開不了的原因（「直接填」的欄位空著、量測程式不在或是空的），交了要執行的量測程式才有；[run] 這一次記進日誌的那一句：量測程式上方那一行，後面接上落地時寫不進去的每一個檔系統回報的原文");
             entity.Property(e => e.field_saved).HasComment("[state] 已儲存 N 個欄位 · HH24:MI（最後一次改欄位結構的時刻）；一個欄位都沒有是空字串");
             entity.Property(e => e.fields).HasComment("[state] 交進來的每一格的值（去掉前後的空白），欄位名稱 → 值；記一次執行、一筆寫入時照它寫");
             entity.Property(e => e.finished).HasComment("[run] 在歸檔視窗歸檔的最後一筆改存到備份了：視窗留著讓人看到，只剩關閉");

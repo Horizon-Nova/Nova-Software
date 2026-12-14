@@ -94,7 +94,7 @@
                 </Button>
 
                 <StackPanel Grid.Column="2" Orientation="Horizontal" HorizontalAlignment="Right" shell:WindowChrome.IsHitTestVisibleInChrome="True">
-                    <Button Style="{StaticResource WindowButton}" ToolTip="最小化" Click="Minimize"
+                    <Button Style="{StaticResource WindowButton}" ToolTip="最小化" AutomationProperties.Name="最小化" Click="Minimize"
                             Content="{StaticResource IconMinus}" ContentTemplate="{StaticResource LucideIcon12}" />
                     <!-- 最大化與還原是同一顆按鈕：圖示與提示跟著視窗現在的狀態走 -->
                     <Button Click="ToggleMax" ContentTemplate="{StaticResource LucideIcon12}">
@@ -102,16 +102,18 @@
                             <Style TargetType="Button" BasedOn="{StaticResource WindowButton}">
                                 <Setter Property="Content" Value="{StaticResource IconSquare}" />
                                 <Setter Property="ToolTip" Value="最大化" />
+                                <Setter Property="AutomationProperties.Name" Value="最大化" />
                                 <Style.Triggers>
                                     <DataTrigger Binding="{Binding WindowState, RelativeSource={RelativeSource AncestorType=Window}}" Value="Maximized">
                                         <Setter Property="Content" Value="{StaticResource IconCopy}" />
                                         <Setter Property="ToolTip" Value="向下還原" />
+                                        <Setter Property="AutomationProperties.Name" Value="向下還原" />
                                     </DataTrigger>
                                 </Style.Triggers>
                             </Style>
                         </Button.Style>
                     </Button>
-                    <Button Style="{StaticResource CloseButton}" ToolTip="關閉" Click="CloseWindow"
+                    <Button Style="{StaticResource CloseButton}" ToolTip="關閉" AutomationProperties.Name="關閉" Click="CloseWindow"
                             Content="{StaticResource IconX}" ContentTemplate="{StaticResource LucideIcon12}" />
                 </StackPanel>
             </Grid>
@@ -170,7 +172,7 @@
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
 
-                    <!-- 連不上資料庫：停到重試讀到為止，不給關（免得畫面看起來像是最新的）；同一句原文只掛一行 -->
+                    <!-- 連不上資料庫：停到讀到資料為止（之後任何一道查詢讀到就自己收掉，或按重試讀到），不給關（免得畫面看起來像是最新的）；同一句原文只掛一行 -->
                     <Border Grid.Row="0" Background="{DynamicResource DangerBack}" BorderBrush="{DynamicResource HairLine}" BorderThickness="0,0,0,1" Padding="16,12">
                         <Border.Style>
                             <Style TargetType="Border">
