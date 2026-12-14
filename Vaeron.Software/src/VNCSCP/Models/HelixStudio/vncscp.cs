@@ -18,7 +18,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Models.HelixStudio;
 
-/// <summary>VNCSCP：scan 讀一次來源、file 那一次讀到的一個檔、machine 登錄一台機台、edit 改一次一台的名稱 IP Port、secret 換一次一台的 VNC 密碼、remove 移除一台、path 換一次一台的遠端路徑、send 送一台結束、put 那一次送的一個檔（試過才有；沒送的檔沒有這一列）、test 測一台結束；只新增不改，VNC 密碼不在這裡，鎖在平台保險箱（machine:{id}）</summary>
+/// <summary>VNCSCP：scan 讀一次來源、file 那一次讀到的一個檔、machine 登錄一台機台、edit 改一次一台的名稱 IP Port、secret 換一次一台的 VNC 密碼、remove 移除一台、path 換一次一台的遠端路徑、start 開始送或測一台、send 送一台結束、put 那一次送的一個檔（試過才有；沒送的檔沒有這一列）、test 測一台結束；只新增不改，VNC 密碼不在這裡，用 Windows 的 DPAPI 加密存在這台電腦的平台保險箱（machine:{id}）</summary>
 [Table("vncscp", Schema = "vncscp")]
 public partial class vncscp
 {
@@ -26,7 +26,7 @@ public partial class vncscp
     [Key]
     public int id { get; set; }
 
-    /// <summary>scan＝讀一次來源；file＝那一次讀到的一個檔；machine＝登錄一台機台；edit＝改一次名稱、IP、Port；secret＝換一次 VNC 密碼；remove＝移除一台；path＝換一次遠端路徑；send＝送一台結束；put＝那一次送出試過的一個檔；test＝測一台結束</summary>
+    /// <summary>scan＝讀一次來源；file＝那一次讀到的一個檔；machine＝登錄一台機台；edit＝改一次名稱、IP、Port；secret＝換一次 VNC 密碼；remove＝移除一台；path＝換一次遠端路徑；start＝開始送或測一台；send＝送一台結束；put＝那一次送出試過的一個檔；test＝測一台結束</summary>
     [StringLength(7)]
     public string type { get; set; } = null!;
 
@@ -45,7 +45,7 @@ public partial class vncscp
     [StringLength(32767)]
     public string? relative { get; set; }
 
-    /// <summary>[file][put] 那一個檔的大小（位元組）</summary>
+    /// <summary>[file][put] 那一個檔的大小（位元組）；[start] 這一台要送的位元組（來源的每個檔加起來；測試是空值）</summary>
     public long? bytes { get; set; }
 
     /// <summary>[file] 讀到的那一刻的修改時間</summary>
@@ -62,14 +62,14 @@ public partial class vncscp
     /// <summary>[machine][edit] 機台上 UltraVNC 的 Port；[send][test] 那一次連的 Port</summary>
     public int? port { get; set; }
 
-    /// <summary>[edit][secret][remove][path][send][put][test] 哪一台（machine 那一列的 id）</summary>
+    /// <summary>[edit][secret][remove][path][start][send][put][test] 哪一台（machine 那一列的 id）</summary>
     public int? machine_id { get; set; }
 
     /// <summary>[path] 換成的遠端路徑，清空是空值；[send] 這一次送到哪裡</summary>
     [StringLength(32767)]
     public string? remote_path { get; set; }
 
-    /// <summary>[send][test] 同一次按「送到勾選的」或「測試連線」的那一批；[put] 那個檔是哪一批送的（同一批同一台只有一列 send，put 照 batch 與 machine_id 對到它）</summary>
+    /// <summary>[start][send][test] 同一次按「送到勾選的」或「測試連線」的那一批；[put] 那個檔是哪一批送的（同一批同一台只有一列 start、一列 send 或 test，put 照 batch 與 machine_id 對到它）</summary>
     public Guid? batch { get; set; }
 
     /// <summary>[send][test] 這一台開始連線的時刻；結束的時刻是 created_at</summary>
@@ -94,6 +94,9 @@ public partial class vncscp
 
     /// <summary>[send][test][put] 收到的回覆原文，照實存：Windows 回報的錯誤訊息（含錯誤代碼）、UltraVNC 給的原因字、UltraVNC 建不出檔時回的那個檔名；沒有回覆（例：等太久、取消）是空值</summary>
     public string? reply { get; set; }
+
+    /// <summary>這一列屬於哪一個帳號（列級安全照它）；HelixStudio 是一台電腦一份，不分帳號，一律是空值：每一個連上的程式都看得到</summary>
+    public int? account_id { get; set; }
 
     /// <summary>這一列建立的時刻，也就是那件事發生的時刻</summary>
     public DateTime created_at { get; set; }

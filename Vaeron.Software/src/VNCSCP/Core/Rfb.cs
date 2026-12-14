@@ -136,32 +136,24 @@ public static class Rfb
     }
 
     /// <summary>在打開了檔案傳輸的連線上，把一批檔送到遠端資料夾；子資料夾先建，再一個一個送；每送一塊回報累計送了多少位元組，每個檔結束回報它的結果</summary>
-    /// <remarks>機台建不出的檔（FileAcceptHeader 回 -1）跳過，其他照送，全部試過之後以 cannot-create 結束（帶第一個建不出的檔與機台回的檔名）；
-    /// 送到一半斷線、取消照原樣往上走，送到一半的那個檔不回報（呼叫的那一方照累計位元組算它送了多少）。</remarks>
+    /// <remarks>送到哪一個資料夾、先建哪些資料夾由 vw_vncscp 算好（send_root、send_dirs）。機台建不出的檔（FileAcceptHeader 回 -1）跳過，其他照送，全部試過之後以 cannot-create 結束（帶第一個建不出的檔與機台回的檔名）；
+    /// 送到一半斷線、取消照原樣往上走；往上走之前那個檔已經送了一點，就先回報它送到一半（cut，送到的位元組是這個檔實際送出的）。</remarks>
     /// <param name="session">打開了檔案傳輸的連線</param>
     /// <param name="files">要送的檔：本機完整路徑與它在遠端資料夾底下的相對路徑</param>
-    /// <param name="remote">遠端資料夾</param>
+    /// <param name="root">送到哪一個資料夾，以 \ 結尾</param>
+    /// <param name="folders">先建的每一個資料夾，從淺到深；已經有的伺服器回失敗，不影響</param>
     /// <param name="sent">每送一塊就回報一次累計位元組</param>
-    /// <param name="put">每個檔結束回報一次：相對路徑、送到的位元組、ok 或 cannot-create、機台回的檔名（建不出時）</param>
+    /// <param name="put">每個檔結束回報一次：相對路徑、送到的位元組、ok、cannot-create 或 cut、機台回的檔名（建不出時）</param>
     /// <param name="token">取消</param>
-    public static async Task Send(Session session, IReadOnlyList<(string Local, string Relative)> files, string remote, Action<long> sent, Action<Put> put, CancellationToken token)
+    public static async Task Send(Session session, IReadOnlyList<(string Local, string Relative)> files, string root, IReadOnlyList<string> folders, Action<long> sent, Action<Put> put, CancellationToken token)
     {
         using var hook = token.Register(session.Dispose);
         var inbox = session.Inbox!;
         var names = session.Names;
-        var root = remote.TrimEnd('\\', '/') + "\\";
         var total = 0L;
         Put? first = null;
 
-        // 遠端資料夾本身與每一層子資料夾：從淺到深各建一次；已經有的伺服器回失敗，不影響
-        var folders = new[] { root.TrimEnd('\\') }
-            .Concat(files.Select(one => System.IO.Path.GetDirectoryName(root + one.Relative) ?? string.Empty))
-            .Where(one => one.Length > 0)
-            .SelectMany(one => Enumerable.Range(2, Math.Max(0, one.Split('\\').Length - 1)).Select(depth => string.Join("\\", one.Split('\\').Take(depth))))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .OrderBy(one => one.Count(c => c == '\\'))
-            .ToList();
-
+        // 遠端資料夾本身與每一層子資料夾：從淺到深各建一次
         foreach (var folder in folders)
         {
             await Write(session, Compose(Command, DirCreate, 0, names.GetBytes(folder + "\0")), token);
@@ -192,21 +184,33 @@ public static class Rfb
                 continue;
             }
 
-            await using var file = new FileStream(local, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, Block, true);
-            var buffer = new byte[Block];
-            int count;
+            // 分塊送；停在半路（取消、斷線、機台中止）時這個檔已經送了一點，就先回報它送到一半，再照原樣往上走
+            var before = total;
 
-            while ((count = await file.ReadAsync(buffer, token)) > 0)
+            try
             {
-                await Write(session, Compose(FilePacket, 0, 0, buffer.AsSpan(0, count).ToArray()), token);
-                total += count;
-                sent(total);
+                await using var file = new FileStream(local, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, Block, true);
+                var buffer = new byte[Block];
+                int count;
 
-                // 機台在收的途中送來的：要中止就停；連線斷了就照斷了結束；其他的不用看
-                Check(inbox, null, token, "send", root + relative);
+                while ((count = await file.ReadAsync(buffer, token)) > 0)
+                {
+                    await Write(session, Compose(FilePacket, 0, 0, buffer.AsSpan(0, count).ToArray()), token);
+                    total += count;
+                    sent(total);
+
+                    // 機台在收的途中送來的：要中止就停；連線斷了就照斷了結束；其他的不用看
+                    Check(inbox, null, token, "send", root + relative);
+                }
+
+                await Write(session, Compose(EndOfFile, 0, 0, null), token);
+            }
+            catch (Exception) when (total > before)
+            {
+                put(new Put(relative, info.Length, total - before, "cut", null, root + relative));
+                throw;
             }
 
-            await Write(session, Compose(EndOfFile, 0, 0, null), token);
             put(new Put(relative, info.Length, info.Length, "ok", null, root + relative));
         }
 
@@ -533,7 +537,7 @@ public static class Rfb
         return response;
     }
 
-    /// <summary>伺服器拒絕時附的原因原文；讀不到原因是 null</summary>
+    /// <summary>伺服器拒絕時附的原因原文；機台沒附完就關了連線，照實寫讀不到原因與那時的結束代碼（記進那一列的回覆）</summary>
     private static async Task<string?> Reason(Session session, CancellationToken token)
     {
         try
@@ -541,9 +545,9 @@ public static class Rfb
             var length = Number(await Read(session, 4, token, "auth", null));
             return Encoding.UTF8.GetString(await Read(session, (int)Math.Min(length, 1024), token, "auth", null));
         }
-        catch (IOException)
+        catch (IOException error)
         {
-            return null;
+            return $"讀不到原因（{error.Message}）";
         }
     }
 

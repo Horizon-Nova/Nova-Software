@@ -40,7 +40,8 @@ SELECT current_setting('server_version_num')::integer >= 150000 AS invoker \gset
 \ir databases/helix_studio/schemas/inspec/functions/inspec_overlong.sql
 \ir databases/helix_studio/schemas/inspec/functions/inspec_answer.sql
 \ir databases/helix_studio/schemas/inspec/functions/inspec_value.sql
-\ir databases/helix_studio/schemas/inspec/functions/inspec_scan.sql
+\ir databases/helix_studio/schemas/inspec/functions/inspec_trim.sql
+\ir databases/helix_studio/schemas/inspec/functions/inspec_part.sql
 \ir databases/helix_studio/schemas/inspec/functions/inspec_archive_rows.sql
 \ir databases/helix_studio/schemas/inspec/functions/inspec_archive_remove.sql
 \ir databases/helix_studio/schemas/vncscp/functions/vncscp_archive_rows.sql
@@ -51,7 +52,6 @@ SELECT current_setting('server_version_num')::integer >= 150000 AS invoker \gset
 \ir databases/helix_studio/schemas/archive/functions/archive_rows.sql
 \ir databases/helix_studio/schemas/archive/functions/archive_remove.sql
 \ir databases/helix_studio/schemas/event_log/functions/event_log_took.sql
-\ir databases/helix_studio/schemas/monitor/functions/monitor_level.sql
 
 \ir databases/helix_studio/schemas/catalog/tables/catalog.sql
 \ir databases/helix_studio/schemas/setting/tables/setting.sql

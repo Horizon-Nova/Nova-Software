@@ -35,17 +35,26 @@ public partial class HelixStudioDbContext : DbContext
         {
             entity.HasKey(e => e.id).HasName("vncscp_pkey");
 
-            entity.ToTable("vncscp", "vncscp", tb => tb.HasComment("VNCSCP：scan 讀一次來源、file 那一次讀到的一個檔、machine 登錄一台機台、edit 改一次一台的名稱 IP Port、secret 換一次一台的 VNC 密碼、remove 移除一台、path 換一次一台的遠端路徑、send 送一台結束、put 那一次送的一個檔（試過才有；沒送的檔沒有這一列）、test 測一台結束；只新增不改，VNC 密碼不在這裡，鎖在平台保險箱（machine:{id}）"));
+            entity.ToTable("vncscp", "vncscp", tb => tb.HasComment("VNCSCP：scan 讀一次來源、file 那一次讀到的一個檔、machine 登錄一台機台、edit 改一次一台的名稱 IP Port、secret 換一次一台的 VNC 密碼、remove 移除一台、path 換一次一台的遠端路徑、start 開始送或測一台、send 送一台結束、put 那一次送的一個檔（試過才有；沒送的檔沒有這一列）、test 測一台結束；只新增不改，VNC 密碼不在這裡，用 Windows 的 DPAPI 加密存在這台電腦的平台保險箱（machine:{id}）"));
 
             entity.HasIndex(e => new { e.machine_id, e.id }, "vncscp_of_machine").HasFilter("((type)::text = ANY ((ARRAY['edit'::character varying, 'secret'::character varying, 'remove'::character varying, 'path'::character varying, 'send'::character varying, 'test'::character varying])::text[]))");
 
             entity.HasIndex(e => new { e.batch, e.machine_id }, "vncscp_put").HasFilter("((type)::text = 'put'::text)");
 
+            entity.HasIndex(e => new { e.batch, e.machine_id }, "vncscp_result")
+                .IsUnique()
+                .HasFilter("((type)::text = ANY ((ARRAY['send'::character varying, 'test'::character varying])::text[]))");
+
             entity.HasIndex(e => e.scan_id, "vncscp_scan").HasFilter("((type)::text = 'file'::text)");
 
+            entity.HasIndex(e => new { e.batch, e.machine_id }, "vncscp_start")
+                .IsUnique()
+                .HasFilter("((type)::text = 'start'::text)");
+
             entity.Property(e => e.id).HasComment("流水號；machine 那一列的 id 就是那一台機台的編號");
-            entity.Property(e => e.batch).HasComment("[send][test] 同一次按「送到勾選的」或「測試連線」的那一批；[put] 那個檔是哪一批送的（同一批同一台只有一列 send，put 照 batch 與 machine_id 對到它）");
-            entity.Property(e => e.bytes).HasComment("[file][put] 那一個檔的大小（位元組）");
+            entity.Property(e => e.account_id).HasComment("這一列屬於哪一個帳號（列級安全照它）；HelixStudio 是一台電腦一份，不分帳號，一律是空值：每一個連上的程式都看得到");
+            entity.Property(e => e.batch).HasComment("[start][send][test] 同一次按「送到勾選的」或「測試連線」的那一批；[put] 那個檔是哪一批送的（同一批同一台只有一列 start、一列 send 或 test，put 照 batch 與 machine_id 對到它）");
+            entity.Property(e => e.bytes).HasComment("[file][put] 那一個檔的大小（位元組）；[start] 這一台要送的位元組（來源的每個檔加起來；測試是空值）");
             entity.Property(e => e.connected_ms).HasComment("[send][test] 從開始連線到登入成功花了幾毫秒；沒登入成功是空值");
             entity.Property(e => e.created_at)
                 .HasDefaultValueSql("now()")
@@ -54,7 +63,7 @@ public partial class HelixStudioDbContext : DbContext
             entity.Property(e => e.folder).HasComment("[scan] 讀的來源資料夾，以 \\ 結尾；挑檔案的那一次是空值");
             entity.Property(e => e.ip).HasComment("[machine][edit] 機台的 IP；[send][test] 那一次連的 IP；IPv6 文字最長 45");
             entity.Property(e => e.local_path).HasComment("[file] 本機完整路徑");
-            entity.Property(e => e.machine_id).HasComment("[edit][secret][remove][path][send][put][test] 哪一台（machine 那一列的 id）");
+            entity.Property(e => e.machine_id).HasComment("[edit][secret][remove][path][start][send][put][test] 哪一台（machine 那一列的 id）");
             entity.Property(e => e.mtime).HasComment("[file] 讀到的那一刻的修改時間");
             entity.Property(e => e.name).HasComment("[machine][edit] 機台名稱；沒填是空值；新增機台的輸入框 MaxLength 也是 50");
             entity.Property(e => e.outcome).HasComment("[put] 這個檔：ok 送到了；cannot-create 機台建不出（跳過它，其他照送）；cut 送到一半停了（取消或斷線）；[send][test] 怎麼結束的：ok 成功；cancelled 按了那一台的取消；stopped 按了全部取消；unreachable 連不上（Windows 回報連線逾時）；refused 連不上（系統給的其他原因）；rejected UltraVNC 拒絕連線；no-vnc-auth 不接受 VNC 密碼；password VNC 密碼不對；closed 機台把連線關了；stalled 等一步等太久；write-stalled 機台遲遲不收下；aborted 機台中止傳輸；refused-file 機台不收那個檔；cannot-create 有檔建不出（那幾個跳過、其他照送，detail 是第一個建不出的）；odd-encoding 看不懂的畫面編碼；odd-message 看不懂的訊息；error 其他錯誤（系統給的原因）");
@@ -66,7 +75,7 @@ public partial class HelixStudioDbContext : DbContext
             entity.Property(e => e.sent_bytes).HasComment("[send] 實際送到的位元組（每個檔加起來）；[put] 這個檔送到了幾個位元組");
             entity.Property(e => e.started_at).HasComment("[send][test] 這一台開始連線的時刻；結束的時刻是 created_at");
             entity.Property(e => e.step).HasComment("[send][test] 停在哪一步：version 版本、auth 驗證方式、challenge 密碼挑戰、result 登入結果、session 工作階段、mkdir 建資料夾、offer 問要不要收檔、send 送檔內容；closed、stalled、aborted、refused-file、cannot-create 才有，其他結束是空值");
-            entity.Property(e => e.type).HasComment("scan＝讀一次來源；file＝那一次讀到的一個檔；machine＝登錄一台機台；edit＝改一次名稱、IP、Port；secret＝換一次 VNC 密碼；remove＝移除一台；path＝換一次遠端路徑；send＝送一台結束；put＝那一次送出試過的一個檔；test＝測一台結束");
+            entity.Property(e => e.type).HasComment("scan＝讀一次來源；file＝那一次讀到的一個檔；machine＝登錄一台機台；edit＝改一次名稱、IP、Port；secret＝換一次 VNC 密碼；remove＝移除一台；path＝換一次遠端路徑；start＝開始送或測一台；send＝送一台結束；put＝那一次送出試過的一個檔；test＝測一台結束");
             entity.Property(e => e.updated_at)
                 .HasDefaultValueSql("now()")
                 .HasComment("這一列最後修改的時刻；只新增不改，所以跟 created_at 一樣");
@@ -74,44 +83,60 @@ public partial class HelixStudioDbContext : DbContext
 
         modelBuilder.Entity<vw_vncscp>(entity =>
         {
-            entity.ToView("vw_vncscp", "vncscp");
+            entity
+                .ToView("vw_vncscp", "vncscp")
+                .HasAnnotation("Npgsql:StorageParameter:security_invoker", "true");
 
-            entity.Property(e => e.action_text).HasComment("[event] 送出或測試連線");
+            entity.Property(e => e.action_text).HasComment("[event][pick] 送出或測試連線");
+            entity.Property(e => e.add_changed).HasComment("[summary] 編輯的那一台（ask.add.id）名稱、IP、Port 跟現在的不一樣：要記一列 edit；新增是空值");
+            entity.Property(e => e.add_closed).HasComment("[summary] 新增機台那一列收著（ask.open）而且有機台：顯示「新增機台」那一條");
+            entity.Property(e => e.add_done).HasComment("[summary] 加入了的那一句：已加入並勾選 名稱（IP:Port），沒填名稱寫已加入並勾選 IP:Port");
+            entity.Property(e => e.add_fault).HasComment("[summary] 新增機台那一列打的字（ask.add）為什麼存不成，照順序只寫第一條：（編輯時）正在送或測、找不到這一台；先填 IP、先填 Port、Port 不能用、同一個 IP:Port 已經在清單裡（有名稱寫在括號裡）；能存是空值");
+            entity.Property(e => e.add_field).HasComment("[summary] 存不成時游標要放回去的那一格：ip、port；跟格子無關或能存是空字串");
+            entity.Property(e => e.add_ip).HasComment("[summary] 新增機台那一列要存的 IP：去掉前後空白");
+            entity.Property(e => e.add_name).HasComment("[summary] 新增機台那一列要存的名稱：去掉前後空白，沒填是空值");
+            entity.Property(e => e.add_port).HasComment("[summary] 新增機台那一列要存的 Port；不是 1 到 65535 的數字是空值");
+            entity.Property(e => e.add_title).HasComment("[summary] 存好的那一台怎麼認：名稱，沒填寫 IP:Port");
             entity.Property(e => e.addr_sort).HasComment("[machine] 照位址排用的值：IP 每一段補到 3 位、Port 補到 5 位");
-            entity.Property(e => e.address).HasComment("[machine][browse] IP:Port");
-            entity.Property(e => e.at_sort).HasComment("[event] 照時間排用的值：結束的時刻");
-            entity.Property(e => e.at_text).HasComment("[event] 結束的時刻 YYYY-MM-DD HH24:MI:SS");
+            entity.Property(e => e.address).HasComment("[machine][browse] IP:Port；[browse] 那一台不在清單裡是空字串");
+            entity.Property(e => e.at_sort).HasComment("[event][pick] 照時間排用的值：結束的時刻");
+            entity.Property(e => e.at_text).HasComment("[event][pick] 結束的時刻 YYYY-MM-DD HH24:MI:SS");
+            entity.Property(e => e.away).HasComment("[crumb] 這一段不是正在看的資料夾：寫成連結");
             entity.Property(e => e.batch_log).HasComment("[summary] 最後一批沒全部成功時記進日誌的原因：第一行同 batch_text，接著沒成功的每一台一行（機台名稱 IP:Port · 停在「哪一步」：沒成功的那一句 · 那一句沒寫到的對象或原文 · 收到的回覆（結束的代碼）），照結束的先後");
             entity.Property(e => e.batch_ok).HasComment("[summary] 最後一批每一台都成功");
             entity.Property(e => e.batch_text).HasComment("[summary] 最後一批（送出或測試）的結果：N 台成功、M 台失敗、K 台取消；沒有是空字串");
             entity.Property(e => e.browse_bad).HasComment("[browse] 位置右邊那一句是設不成的原因（紅字）");
+            entity.Property(e => e.browse_first).HasComment("[summary] 還沒看過任何一台時瀏覽哪一台：第一台勾選的，沒勾就第一台（照登錄的先後）；沒有機台是 0");
+            entity.Property(e => e.browse_log).HasComment("[browse] 看不了、建不出時記進日誌的原因：機台名稱（IP:Port）資料夾：結束的代碼 · 原文或對象 · 收到的回覆（有才寫）");
             entity.Property(e => e.browse_none).HasComment("[browse] 清單沒有列時那一行：正在連線 IP:Port、正在讀取 路徑（或磁碟清單）、這個資料夾是空的；其他是破折號");
-            entity.Property(e => e.browse_note).HasComment("[browse] 位置右邊那一句：X 設不成遠端路徑：原因（紅字），或 名稱的遠端路徑就是這裡；都不是是空值");
-            entity.Property(e => e.causes).HasComment("[event][browse] 可能的原因，一條一個元素，照可能性排；原因確定的（例：取消）是空的；UltraVNC 拒絕登入列密碼不一樣、還沒填、機台上改過密碼；資料看得出的寫在那一條後面（例：建不出的 N 個都是中文檔名）");
+            entity.Property(e => e.browse_note).HasComment("[browse] 位置右邊那一句：X 設不成遠端路徑：原因（紅字），或 名稱的遠端路徑就是這裡；都不是是空字串");
+            entity.Property(e => e.can_send).HasComment("[summary] 送到勾選的按得下去：沒在送也沒在測，而且沒有不能送的原因");
+            entity.Property(e => e.can_test).HasComment("[summary] 測試連線按得下去：沒在送也沒在測（ask.mode），而且勾了機台");
+            entity.Property(e => e.cause_text).HasComment("[cause][reason] 那一條可能的原因，照可能性排；資料看得出的寫在那一條後面（例：建不出的 N 個都是中文檔名）");
             entity.Property(e => e.checked_count).HasComment("[summary] 勾了幾台（含被搜尋藏起來的）");
             entity.Property(e => e.copy_ink).HasComment("[machine] 機台上的檔案的字色（平台的顏色名稱）：Danger 紅（不完整）；空值照列的字色");
             entity.Property(e => e.copy_sort).HasComment("[machine] 照機台上的檔案排用的值：不完整排最前；其餘是機台那份的修改時間（毫秒）取負，新的在前；沒有是空值");
             entity.Property(e => e.copy_text).HasComment("[machine] 機台上的檔案：送到一半停了或有檔建不出寫「不完整 · 送到的/一共 個檔」；填了路徑、這個位置還沒送達過寫還沒送過；不然是機台那份跟本機這份比（跟本機一樣、比本機舊／新 多久）；比不出來是破折號");
             entity.Property(e => e.copy_title).HasComment("[machine] 機台上的檔案那一格滑過看到的字：機台那份的修改時間與上次送達的時刻");
-            entity.Property(e => e.day).HasComment("[event] 結束的那一天（照這一庫的時區），搜尋的日期範圍比這一欄");
-            entity.Property(e => e.done_danger).HasComment("[summary] 最後一批有失敗的（送完那一句寫紅字）");
-            entity.Property(e => e.done_text).HasComment("[summary] 最後一批是送出、沒按全部取消時：送完：N 台成功、M 台失敗、K 台取消；不然是空值");
-            entity.Property(e => e.entry_count).HasComment("[browse] 讀到了的這個資料夾有幾項；還沒讀到是空值（分頁上寫破折號）");
+            entity.Property(e => e.count_text).HasComment("[browse] 分頁上的數字：讀到了的這個資料夾有幾項；還沒讀到寫破折號");
             entity.Property(e => e.entry_name).HasComment("[entry] 名稱（磁碟寫 C:\\）；[crumb] 這一段寫的字：磁碟、C:\\、Users…");
             entity.Property(e => e.entry_tip).HasComment("[entry] 名稱那一格滑過看到的字：磁碟、資料夾寫打開＋名稱，檔案寫名稱");
-            entity.Property(e => e.event_copy).HasComment("[event] 按複製時放進剪貼簿的字（只有 vncscp.event 選到的那一筆才有）：結果、時間、機台、動作、內容、耗時、收到的回覆、可能的原因、每個檔，一行一欄「欄名：值」");
-            entity.Property(e => e.event_count).HasComment("[summary] 一共有幾筆送出與測試（含交進來的封存列，不管搜尋與日期）");
-            entity.Property(e => e.fault_title).HasComment("[browse] 列不出、連不上、建不出資料夾時紅色橫幅的第一行（連不上 IP:Port、UltraVNC 拒絕登入 IP:Port、列不出 路徑、建不出 路徑）；沒出錯是空值");
+            entity.Property(e => e.event_copy).HasComment("[pick] 按複製時放進剪貼簿的字：結果、時間、機台、動作、內容、耗時、收到的回覆、可能的原因、每個檔，一行一欄「欄名：值」");
+            entity.Property(e => e.fault_title).HasComment("[browse] 列不出、連不上、建不出資料夾時紅色橫幅的第一行（連不上 IP:Port、UltraVNC 拒絕登入 IP:Port、列不出 路徑、建不出 路徑）；沒出錯是空字串");
             entity.Property(e => e.file_bytes).HasComment("[source] 現在的來源一共幾位元組");
             entity.Property(e => e.file_count).HasComment("[source] 現在的來源有幾個檔");
             entity.Property(e => e.file_label).HasComment("[file] 檔名那一格的字：超過 44 個字從中間截；[arrival] 超過 60 個字從中間截（vncscp.vncscp_mid）");
             entity.Property(e => e.file_name).HasComment("[file][arrival] 送到遠端資料夾底下的相對路徑（滑過看全文）");
-            entity.Property(e => e.file_sum).HasComment("[event] 每個檔：送到 N/M · 建不出 K · 送到一半 H · 沒送 L（有才寫）；測試連線是破折號");
-            entity.Property(e => e.find).HasComment("[machine] 名稱、IP:Port、遠端路徑；[event] 時間、機台、動作、內容、耗時、結果；以換行隔開、轉成小寫，搜尋比這一欄");
+            entity.Property(e => e.file_sum).HasComment("[pick] 每個檔：送到 N/M · 建不出 K · 送到一半 H · 沒送 L（有才寫）；測試連線是破折號");
+            entity.Property(e => e.first_use).HasComment("[summary] 新增機台那一列收著而且還沒有機台：顯示第一次使用的說明");
             entity.Property(e => e.folder_text).HasComment("[source] 來源那一行寫的資料夾；挑檔案或還沒選是破折號");
+            entity.Property(e => e.from_on).HasComment("[pick] 有寫那個回覆是誰回的");
+            entity.Property(e => e.has_last).HasComment("[summary] 有上次送的：顯示改勾上次送的");
+            entity.Property(e => e.has_machines).HasComment("[summary] 有機台：顯示搜尋與機台表");
             entity.Property(e => e.here).HasComment("[browse] 正在看的資料夾（以 \\ 結尾）；磁碟清單是空字串；[crumb] 按這一段到哪裡；[entry] 按資料夾、磁碟的名稱進到哪裡，檔案是空值");
             entity.Property(e => e.hidden_count).HasComment("[summary] 勾了、但被搜尋藏起來的有幾台");
-            entity.Property(e => e.id).HasComment("[source] 最後一次讀來源（scan）的流水號，還沒讀過是空值；[file][arrival] file 那一列的流水號；[machine][browse] 機台的編號；[event] send／test 那一列的流水號；[entry][crumb] 第幾項、第幾段；[keep] 先留在資料庫的那一列 send／test／put 的流水號");
+            entity.Property(e => e.hidden_on).HasComment("[summary] 有勾了但被搜尋藏起來的：工具列寫「搜尋外還勾了 N 台」");
+            entity.Property(e => e.id).HasComment("[source] 最後一次讀來源（scan）的流水號，還沒讀過是空值；[file][arrival] file 那一列的流水號；[machine][browse] 機台的編號；[event][pick] send／test 那一列的流水號；[cause][reason] 第幾條（從 1 起算）；[entry][crumb] 第幾項、第幾段；[keep] 先留在資料庫的那一列 start／send／test／put 的流水號");
             entity.Property(e => e.ip).HasComment("[machine] IP：連線用、編輯時帶回");
             entity.Property(e => e.kind_sort).HasComment("[entry] 照種類排用的值：磁碟、資料夾 0，檔案 1");
             entity.Property(e => e.kind_text).HasComment("[entry] 種類：磁碟、資料夾、檔案");
@@ -119,44 +144,67 @@ public partial class HelixStudioDbContext : DbContext
             entity.Property(e => e.last_ids).HasComment("[summary] 上次送的那幾台的編號");
             entity.Property(e => e.last_title).HasComment("[summary] 上次送的那幾台（名稱，沒填寫 IP:Port），照登錄的先後、以頓號隔開");
             entity.Property(e => e.local_path).HasComment("[source] 讀的來源資料夾，挑檔案的是空值；[file] 本機完整路徑");
-            entity.Property(e => e.look_at).HasComment("[event] 「機台上沒有 X」是第幾條可能的原因（從 1 起算）；沒有是空值");
-            entity.Property(e => e.look_path).HasComment("[event] 可能的原因裡「機台上沒有 X」那一條的 X（以 \\ 結尾）：旁邊「看機台上的這個資料夾」打開它；沒有那一條是空值");
+            entity.Property(e => e.lock_text).HasComment("[summary] 正在送或測時不能改機台的原因：傳送中…、測試連線中…，完成或取消後才能改；沒在跑是空值");
+            entity.Property(e => e.log_count).HasComment("[summary] 符合搜尋與日期的送出與測試有幾筆（最近送出與測試分頁上的數字）");
+            entity.Property(e => e.look_on).HasComment("[cause] 這一條後面有「看機台上的這個資料夾」：是「機台上沒有 X」那一條，而且那一台還在清單裡");
+            entity.Property(e => e.look_path).HasComment("[cause] 「機台上沒有 X」那一條的 X（以 \\ 結尾）：旁邊「看機台上的這個資料夾」打開它；其他條是空值");
             entity.Property(e => e.machine_count).HasComment("[summary] 現在有幾台（不管搜尋）");
-            entity.Property(e => e.machine_id).HasComment("[event] 哪一台（還在清單裡的才有；看機台上的這個資料夾打開它）");
-            entity.Property(e => e.machine_text).HasComment("[event] 右邊的機台：名稱（IP:Port）");
-            entity.Property(e => e.machine_title).HasComment("[event] 哪一台：名稱，沒填寫 IP:Port（移除了的也寫得出）");
+            entity.Property(e => e.machine_id).HasComment("[cause] 「看機台上的這個資料夾」打開哪一台（那一筆的機台還在清單裡才有）");
+            entity.Property(e => e.machine_text).HasComment("[pick] 右邊的機台：名稱（IP:Port）");
+            entity.Property(e => e.machine_title).HasComment("[event][pick] 哪一台：名稱，沒填寫 IP:Port（移除了的也寫得出）");
+            entity.Property(e => e.mono).HasComment("[crumb] 路徑的段（用等寬字、前面有分隔的 ›）；「磁碟」那一段是 false");
             entity.Property(e => e.mtime_sort).HasComment("[file][entry] 照修改時間排用的值");
             entity.Property(e => e.mtime_text).HasComment("[file][entry] 修改時間，寫法同 vncscp.vncscp_when；[entry] 磁碟是空值");
             entity.Property(e => e.name).HasComment("[machine] 機台名稱，最後一次改的；沒填是空值（編輯時帶回新增那一列）");
+            entity.Property(e => e.name_bad).HasComment("[browse] 按過建立而且名稱不能建：那一行紅字、那一格紅框");
             entity.Property(e => e.name_fault).HasComment("[browse] 新增資料夾那一格的名稱為什麼不能建：先填名稱、名稱不能有…、X 已經有 Y；能建是空值");
             entity.Property(e => e.name_line).HasComment("[browse] 新增資料夾那一列底下那一行：按過建立而且名稱不能建時是原因（紅字），平常是名稱不能有的字");
-            entity.Property(e => e.note_ink).HasComment("[event] 結果的字色（平台的顏色名稱）：Danger 紅（出錯、送到一半停了、有檔建不出）；空值照列的字色");
-            entity.Property(e => e.note_text).HasComment("[event] 結果：成功，或沒成功的那一句短句（vncscp.vncscp_note）；右邊選到的那一筆也寫這一句（不截斷）");
-            entity.Property(e => e.path_fault).HasComment("[summary] 正在改的遠端路徑（Store 交進來的 vncscp.path）為什麼不能存（vncscp.vncscp_path_fault）；能存或空的是空值；[browse] 正在看的這個資料夾為什麼設不成遠端路徑");
-            entity.Property(e => e.path_note).HasComment("[summary] 正在改的遠端路徑不能存時，表格正上方那一句：名稱的遠端路徑沒存：原因（vncscp.path_machine 那一台）；能存是空值");
+            entity.Property(e => e.new_off).HasComment("[browse] 新增資料夾…按不下去：還沒讀到、在磁碟清單、那一台正在送或測（ask.running）");
+            entity.Property(e => e.no_causes).HasComment("[pick] 沒有可能的原因（原因確定的，例：成功、取消）：那一格寫破折號");
+            entity.Property(e => e.no_machines).HasComment("[summary] 還沒有機台");
+            entity.Property(e => e.none_text).HasComment("[summary] 最近送出與測試沒有列時那一行：一筆都沒有（含封存列，不管搜尋與日期）寫還沒有送出或測試過，不然寫沒有符合的紀錄");
+            entity.Property(e => e.note_ink).HasComment("[event][pick] 結果的字色（平台的顏色名稱）：Danger 紅（出錯、送到一半停了、有檔建不出）；空值照列的字色");
+            entity.Property(e => e.note_text).HasComment("[event][pick] 結果：成功，或沒成功的那一句短句（vncscp.vncscp_note）；右邊選到的那一筆也寫這一句（不截斷）");
+            entity.Property(e => e.one_id).HasComment("[summary] 只勾了一台時是那一台的編號；不然是 0");
+            entity.Property(e => e.one_on).HasComment("[summary] 只勾了一台、沒在問要不要移除（ask.removing）：工具列多「編輯…」「移除」");
+            entity.Property(e => e.path_bad).HasComment("[machine] 這一台的遠端路徑剛被擋下：格子留著打的字、框線轉紅；[summary] 正在改的遠端路徑被擋下（表格正上方那一句寫紅字）");
+            entity.Property(e => e.path_changed).HasComment("[summary] 正在改的遠端路徑跟那一台（ask.path_machine）現在的不一樣：要記一列 path");
+            entity.Property(e => e.path_fault).HasComment("[summary] 正在改的遠端路徑（ask.path）為什麼不能存（vncscp.vncscp_path_fault）；能存或空的是空值；[browse] 正在看的這個資料夾為什麼設不成遠端路徑");
+            entity.Property(e => e.path_note).HasComment("[summary] 正在改的遠端路徑不能存時，表格正上方那一句：名稱的遠端路徑沒存：原因（ask.path_machine 那一台）；能存、沒給哪一台是空值");
             entity.Property(e => e.path_title).HasComment("[machine] 遠端路徑那一格滑過看到的字；沒填寫還沒填遠端路徑");
-            entity.Property(e => e.picked).HasComment("[machine] 畫面上勾了這一台（Store 交進來的 vncscp.picked 裡有它）");
+            entity.Property(e => e.path_value).HasComment("[summary] 正在改的遠端路徑要存成什麼：去掉前後空白，清空了是空值");
+            entity.Property(e => e.picked).HasComment("[machine] 畫面上勾了這一台（ask.picked 裡有它）");
             entity.Property(e => e.port).HasComment("[machine] UltraVNC 的 Port：連線用、編輯時帶回");
-            entity.Property(e => e.remote_path).HasComment("[machine][browse] 現在的遠端路徑；沒填是空字串");
-            entity.Property(e => e.reply_from).HasComment("[event][browse] 那個回覆是誰回的、有沒有說原因（例：Windows 回報的原文、UltraVNC 只回這一句，沒有說原因）；沒有回覆是空字串");
-            entity.Property(e => e.reply_text).HasComment("[event][browse] 收到的回覆：照原文（Windows 的錯誤訊息、UltraVNC 給的原因字或代碼）；UltraVNC 只回一句的寫那一句（建不出檔案、UltraVNC 拒絕登入、列不出這個資料夾）；沒有回覆是破折號");
-            entity.Property(e => e.result_ink).HasComment("[event] 右邊那一句的字色：Danger 紅（出錯）、TextMuted 灰（沒出錯的沒成功，例：還沒動到檔就取消）；成功是空值");
+            entity.Property(e => e.reload_off).HasComment("[browse] 重新整理按不下去：正在連線或讀取");
+            entity.Property(e => e.remote_path).HasComment("[machine] 遠端路徑那一格的字：這一台的遠端路徑剛被擋下（ask.path_machine）是打的那一個，不然是現在的，沒填是空字串；[browse] 現在的遠端路徑");
+            entity.Property(e => e.reply_from).HasComment("[pick][browse] 那個回覆是誰回的、有沒有說原因（例：Windows 回報的原文、UltraVNC 只回這一句，沒有說原因）；沒有回覆是空字串");
+            entity.Property(e => e.reply_text).HasComment("[pick][browse] 收到的回覆：照原文（Windows 的錯誤訊息、UltraVNC 給的原因字或代碼）；UltraVNC 只回一句的寫那一句（建不出檔案、UltraVNC 拒絕登入、列不出這個資料夾）；沒有回覆是破折號");
+            entity.Property(e => e.result_ink).HasComment("[pick] 右邊那一句的字色：Danger 紅（出錯）、TextMuted 灰（沒出錯的沒成功，例：還沒動到檔就取消）；成功是空值");
+            entity.Property(e => e.run_at).HasComment("[summary] 正在跑的那一批那一行的後半：HH24:MI 送出（第一台開始的時刻，寫死的、不跳秒）");
+            entity.Property(e => e.run_done).HasComment("[summary] 正在跑的那一批已經送成功的那幾台一共送了幾位元組（還在送的那幾台由畫面照進度加上去）");
+            entity.Property(e => e.run_text).HasComment("[summary] 正在跑的那一批（ask.run）那一行的前半：完成 N/M 台（M 是開始了的台數），有才寫 · 失敗 K 台 · 取消 J 台；沒給是空值");
+            entity.Property(e => e.run_total_kb).HasComment("[summary] 正在跑的那一批一共要送多少，寫成 KB（vncscp.vncscp_kb）；測試連線是 0.0");
             entity.Property(e => e.same_path).HasComment("[browse] 正在看的資料夾就是那一台現在的遠端路徑；[crumb] 這一段就是正在看的資料夾（寫粗體、不能按）");
-            entity.Property(e => e.shown).HasComment("[machine] 搜得到這一台：名稱、IP:Port 或遠端路徑裡有 vncscp.query 那個字（不分大小寫）；沒搜尋是 true");
+            entity.Property(e => e.send_danger).HasComment("[summary] 能送而且最後一批有失敗的：送出鈕前面那一句寫紅字");
+            entity.Property(e => e.send_dirs).HasComment("[machine] 給了編號（ask.ids）時，送之前要先建的每一個資料夾：遠端資料夾本身與每一個檔所在的每一層，從淺到深，同一個不分大小寫只建一次；沒給編號是空值");
+            entity.Property(e => e.send_note).HasComment("[summary] 送出鈕前面那一句：不能送的原因；能送時，最後一批是送出、沒按全部取消就寫送完：N 台成功、M 台失敗、K 台取消；都沒有是空字串");
+            entity.Property(e => e.send_root).HasComment("[machine] 送到哪一個資料夾：遠端路徑去掉結尾的 \\ 或 / 再補一個 \\");
             entity.Property(e => e.size_sort).HasComment("[file][arrival][entry] 照大小排用的值：位元組");
             entity.Property(e => e.size_text).HasComment("[file][arrival][entry] 大小：一律寫 KB（一位小數、千分位）；[entry] 磁碟、資料夾是空值");
-            entity.Property(e => e.sort).HasComment("每一種列各自的先後：[file] 新的在前、再照檔名；[machine] 照登錄的先後；[event] 新的在前；[arrival] 有問題的在前、再照檔名；[crumb] 從磁碟起；[entry] 磁碟、資料夾在前，再照名稱（名稱裡的數字照數值比，vncscp.vncscp_name）；[keep] 照流水號");
+            entity.Property(e => e.sort).HasComment("每一種列各自的先後：[file] 新的在前、再照檔名；[machine] 照登錄的先後；[event] 新的在前；[cause][reason] 照可能性；[arrival] 有問題的在前、再照檔名；[crumb] 從磁碟起；[entry] 磁碟、資料夾在前，再照名稱（名稱裡的數字照數值比，vncscp.vncscp_name）；[keep] 照流水號");
             entity.Property(e => e.source_text).HasComment("[source] 來源那一行：N 個檔 · X KB · 最新 時刻；沒有檔是空字串");
+            entity.Property(e => e.start_dir).HasComment("[machine] 瀏覽這一台從哪一個資料夾開始：遠端路徑填了而且寫法對就是它（以 \\ 結尾），不然是空字串（磁碟清單）");
             entity.Property(e => e.state_ink).HasComment("[machine] 狀態的字色（平台的顏色名稱）：Danger 紅（出錯、送到一半停了）；TextMuted 灰（還沒開始送就取消）；[arrival] Danger 紅（建不出、送到一半）、TextMuted 灰（沒送）；空值照列的字色");
             entity.Property(e => e.state_sort).HasComment("[machine] 照狀態排用的值：上次出錯排最後，其餘照最後一次成功的毫秒；沒成功過是空值；[arrival] 有問題的在前：建不出 0、送到一半 1、沒送 2、送到了 3");
             entity.Property(e => e.state_text).HasComment("[machine] 狀態（沒在送或測時）：上次沒成功的那一句短句（vncscp.vncscp_note）；不然是已連線 · 毫秒 · 那一刻（vncscp.vncscp_at，寫死的時刻、不會自己跳）；都沒有是破折號；[arrival] 這個檔：送到了、建不出、送到一半 · N%、沒送");
             entity.Property(e => e.state_title).HasComment("[machine] 狀態那一格滑過看到的字：上次沒成功的寫那一刻（vncscp.vncscp_at）與那一句，其餘同 state_text");
             entity.Property(e => e.stop_title).HasComment("[machine] 取消那一欄滑過看到的字：取消＋這一台（名稱，沒填寫 IP:Port）；只在那一台正在送或測時顯示");
-            entity.Property(e => e.title).HasComment("[machine][browse] 認這一台的字：名稱，沒填寫 IP:Port");
-            entity.Property(e => e.took_sort).HasComment("[event] 照耗時排用的值：毫秒");
-            entity.Property(e => e.took_text).HasComment("[event] 耗時，一律寫秒（一位小數）：測試成功是登入花的時間，其餘是開始到結束");
-            entity.Property(e => e.type).HasComment("source＝現在的來源；file＝那一次讀到的一個檔；machine＝一台機台；event＝一次送出或測試；arrival＝選到的那一次送出的一個檔；summary＝總數、勾選、不能送的原因、上次送的與最後一批的結果；browse＝機台上的資料夾正在看的那一個；crumb＝那個資料夾的位置的一段；entry＝那個資料夾裡的一項；keep＝封存先不帶走的一列 send／test／put");
-            entity.Property(e => e.what_text).HasComment("[event] 內容：送出寫 N 個檔 · X KB → 遠端路徑；測試寫那一次連的 IP:Port");
+            entity.Property(e => e.title).HasComment("[machine][browse] 認這一台的字：名稱，沒填寫 IP:Port；[browse] 那一台不在清單裡是破折號；[cause] 那一筆的機台（看機台上的這個資料夾記進日誌用）");
+            entity.Property(e => e.took_sort).HasComment("[event][pick] 照耗時排用的值：毫秒");
+            entity.Property(e => e.took_text).HasComment("[event][pick] 耗時，一律寫秒（一位小數）：測試成功是登入花的時間，其餘是開始到結束");
+            entity.Property(e => e.type).HasComment("source＝現在的來源；file＝那一次讀到的一個檔；machine＝一台機台；event＝一次送出或測試；pick＝右邊選到的那一筆；cause＝它的一條可能原因；arrival＝它是送出時的一個檔；summary＝總數、勾選、能不能送與測、上次送的、最後一批與正在跑的那一批、正在改的遠端路徑、新增機台那一列；browse＝機台上的資料夾正在看的那一個；crumb＝它的位置的一段；entry＝它裡面的一項；reason＝它沒成功的一條可能原因；keep＝封存先不帶走的一列 start／send／test／put");
+            entity.Property(e => e.use_off).HasComment("[browse] 設成遠端路徑按不下去：還沒讀到、在磁碟清單、這裡設不成、那一台正在送或測、正在送或測（ask.mode）、已經就是它的遠端路徑");
+            entity.Property(e => e.what_text).HasComment("[event][pick] 內容：送出寫 N 個檔 · X KB → 遠端路徑；測試寫那一次連的 IP:Port");
             entity.Property(e => e.why_text).HasComment("[summary] 不能送的原因，以頓號隔開：還沒選來源、還沒有機台、還沒勾機台、X 還沒填遠端路徑、X 等 N 台還沒填遠端路徑；能送是空字串");
         });
 

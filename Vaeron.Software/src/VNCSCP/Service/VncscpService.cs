@@ -66,9 +66,9 @@ public class VncscpService(string connection, ISecrets secrets, IArchiveReader a
         logic.Test(changed);
 
     /// <summary>取消一台（表格的取消、右鍵的取消）</summary>
-    /// <param name="row">那一台</param>
-    public VncscpLogic.Answer LoadCancelled(object? row) =>
-        logic.Cancel(row is VncscpLogic.MachineRow one ? one.id : -1);
+    /// <param name="id">那一台的編號；-1 是沒有對著哪一台</param>
+    public VncscpLogic.Answer LoadCancelled(int id) =>
+        logic.Cancel(id);
 
     /// <summary>全部取消</summary>
     public VncscpLogic.Answer LoadCancelledAll() =>
@@ -132,10 +132,10 @@ public class VncscpService(string connection, ISecrets secrets, IArchiveReader a
         logic.Typed(shown, field);
 
     /// <summary>改一台的遠端路徑：表格裡那一格打完字（Enter 或離開）</summary>
-    /// <param name="row">那一台</param>
+    /// <param name="id">那一台的編號；0 是沒有對著哪一台</param>
     /// <param name="path">打的字</param>
-    public VncscpLogic.Answer LoadPathChanged(object? row, string? path) =>
-        logic.ChangePath(row is VncscpLogic.MachineRow one ? one.id : 0, $"{path}");
+    public VncscpLogic.Answer LoadPathChanged(int id, string path) =>
+        logic.ChangePath(id, path);
 
     #endregion
 }

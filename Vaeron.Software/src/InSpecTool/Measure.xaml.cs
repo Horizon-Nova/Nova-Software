@@ -77,9 +77,10 @@ public partial class Measure : UserControl, ITool, IData, IActions, IArchive
             return;
         }
 
-        // 照 vw_inspec 擺一次：打過的欄位值與最近執行的搜尋留著
+        // 上次沒有收尾的記下來、InSpec 寫入的檔所在的資料夾建起來，再照 vw_inspec 擺一次：打過的欄位值與最近執行的搜尋留著
         service ??= new InspecService(Connection, Archive);
-        DataContext = service.LoadMeasure(DataContext as InspecLogic.MeasureModel);
+        service.LoadOpen();
+        DataContext = service.LoadPage(DataContext as InspecLogic.MeasureModel, string.Empty, null, true, null);
 
         // InSpec 寫入那個檔就收下來（Windows 的檔案通知）；聽的是設定裡現在的那個檔
         watcher?.Dispose();
@@ -102,7 +103,8 @@ public partial class Measure : UserControl, ITool, IData, IActions, IArchive
         DataContext = service.LoadScanning(Model);
         try
         {
-            DataContext = await service.LoadScanned(Model);
+            await service.LoadScan();
+            DataContext = service.LoadPage(Model, "scan", null, true, null);
         }
         catch (Exception)
         {
@@ -119,7 +121,8 @@ public partial class Measure : UserControl, ITool, IData, IActions, IArchive
         DataContext = service.LoadScanning(Model);
         try
         {
-            DataContext = await service.LoadScanned(Model);
+            await service.LoadScan();
+            DataContext = service.LoadPage(Model, "scan", null, true, null);
         }
         catch (Exception)
         {
@@ -145,7 +148,7 @@ public partial class Measure : UserControl, ITool, IData, IActions, IArchive
 
         if (Model.running) return;
 
-        DataContext = service!.LoadFilled(Model, Model.barcode);
+        DataContext = service!.LoadPage(Model, "barcode", null, false, null);
     }
 
     /// <summary>改了一個欄位（離開那一格）：條碼跟著欄位的值，重新找量測程式</summary>
@@ -155,7 +158,7 @@ public partial class Measure : UserControl, ITool, IData, IActions, IArchive
     {
         if (Model.running) return;
 
-        DataContext = service!.LoadFilled(Model, null);
+        DataContext = service!.LoadPage(Model, "fields", null, false, null);
     }
 
     /// <summary>清除：條碼與每一個欄位都清空，游標回條碼框</summary>
@@ -164,7 +167,7 @@ public partial class Measure : UserControl, ITool, IData, IActions, IArchive
     private void Clear(object sender, RoutedEventArgs e)
     {
         pause.Stop();
-        DataContext = service!.LoadCleared(Model);
+        DataContext = service!.LoadPage(Model, "barcode", string.Empty, false, null);
         Barcode.Focus();
         Barcode.SelectAll();
     }
@@ -180,7 +183,8 @@ public partial class Measure : UserControl, ITool, IData, IActions, IArchive
         try
         {
             DataContext = service!.LoadScanning(Model);
-            DataContext = await service.LoadScanned(Model);
+            await service.LoadScan();
+            DataContext = service.LoadPage(Model, "scan", null, true, null);
             act.Done();
         }
         catch (Exception error)
@@ -208,7 +212,8 @@ public partial class Measure : UserControl, ITool, IData, IActions, IArchive
     private void Resized(object sender, DragCompletedEventArgs e)
     {
         LeftColumn.MaxWidth = double.PositiveInfinity;
-        DataContext = service!.LoadRemembered(Model, "leftWidth", (decimal)Math.Round(LeftColumn.ActualWidth), null);
+        service!.LoadRemember("leftWidth", (decimal)Math.Round(LeftColumn.ActualWidth), null);
+        DataContext = service.LoadPage(Model, string.Empty, null, false, null);
     }
 
     /// <summary>清單上按鍵：Enter 執行選中的那一支；跑的時候上下鍵不換選到的那一列</summary>
@@ -268,11 +273,12 @@ public partial class Measure : UserControl, ITool, IData, IActions, IArchive
         {
             pause.Stop();
             DataContext = service!.LoadRunning(Model);
-            DataContext = await service.LoadRun(Model, program, Ask);
+            var ran = await service.LoadRun(Model, program, Ask);
+            DataContext = service.LoadPage(Model, string.Empty, null, true, ran);
 
-            // 照結果記做完：歸檔了是成功；開不了、停止、沒有歸檔記原因
-            new[] { Model }.Where(one => one.status?.archived == true).ToList().ForEach(_ => act.Done());
-            new[] { Model }.Where(one => one.status?.archived != true).ToList().ForEach(one => act.Fail(one.status?.status_text ?? one.result?.title ?? string.Empty));
+            // 照結果記做完：歸檔了是成功；開不了、停止、沒有歸檔記原因（Logic 交回的，vw_inspec 寫好的字）
+            if (ran.kind == "success") act.Done();
+            if (ran.kind != "success") act.Fail(ran.message);
         }
         catch (Exception error)
         {
@@ -300,7 +306,8 @@ public partial class Measure : UserControl, ITool, IData, IActions, IArchive
 
         try
         {
-            DataContext = service!.LoadStopped(Model);
+            service!.LoadStop();
+            DataContext = service.LoadAsked(Model);
             if (asking is not null) asking.Continue = false;
             act.Done();
         }
@@ -316,7 +323,7 @@ public partial class Measure : UserControl, ITool, IData, IActions, IArchive
     /// <param name="e">這一次點擊</param>
     private void CloseResult(object sender, RoutedEventArgs e)
     {
-        DataContext = service!.LoadClosed(Model);
+        DataContext = service!.LoadPage(service.LoadClosed(Model), string.Empty, null, false, null);
         Barcode.Focus();
         Barcode.SelectAll();
     }
@@ -396,7 +403,7 @@ public partial class Measure : UserControl, ITool, IData, IActions, IArchive
     /// <param name="e">搜尋框與兩個日期框現在的字</param>
     private void Filtered(object? sender, Table.Act e)
     {
-        DataContext = service!.LoadSearched(Model, e.Text, e.From, e.To);
+        DataContext = service!.LoadPage(service.LoadSearched(Model, e.Text, e.From, e.To), string.Empty, null, true, null);
     }
 
     /// <summary>調了最近執行那張表（欄的順序、寬度、隱藏、凍結、排序）：記下來，下次打開照這樣</summary>
@@ -404,7 +411,8 @@ public partial class Measure : UserControl, ITool, IData, IActions, IArchive
     /// <param name="e">新的版面</param>
     private void Arranged(object? sender, Table.Act e)
     {
-        DataContext = service!.LoadRemembered(Model, "recentLayout", null, e.Text);
+        service!.LoadRemember("recentLayout", null, e.Text);
+        DataContext = service.LoadPage(Model, string.Empty, null, false, null);
     }
 
     #endregion
@@ -414,7 +422,8 @@ public partial class Measure : UserControl, ITool, IData, IActions, IArchive
     /// <summary>InSpec 寫入了（Windows 的檔案通知、顯示出來時）：每一筆記下來，再照 vw_inspec 擺一次；有等著歸檔的就打開歸檔視窗，開著就換成它</summary>
     private void Received()
     {
-        DataContext = service!.LoadReceived(Model);
+        service!.LoadReceive(Model);
+        DataContext = service.LoadPage(Model, string.Empty, null, true, null);
 
         if (Model.pending == 0) return;
 
@@ -422,7 +431,7 @@ public partial class Measure : UserControl, ITool, IData, IActions, IArchive
         {
             manual = new Manual(service, Actions) { Owner = Window.GetWindow(this) };
             manual.Closed += (_, _) => manual = null;
-            manual.Archived += (_, _) => DataContext = service.LoadPage(Model);
+            manual.Archived += (_, _) => DataContext = service.LoadPage(Model, string.Empty, null, true, null);
             manual.Show();
         }
 

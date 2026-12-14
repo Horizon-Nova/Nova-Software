@@ -9,12 +9,15 @@ using ProcessMonitor.Store;
 
 namespace ProcessMonitor.Logic;
 
-/// <summary>軟體監控的邏輯：使用者的一個動作一支方法，問 Windows、查、算、叫 Windows 做、寫回依序寫在裡面</summary>
+/// <summary>軟體監控的邏輯：使用者的一個動作一支方法，問 Windows、查、叫 Windows 做、寫回依序寫在裡面</summary>
 /// <remarks>
 /// 只做兩件事：專注（把資源讓給一個或好幾個軟體）與黑盒子（出事時回頭看它和系統做了什麼）。
-/// 查與寫交給 MonitorStore；Windows 怎麼問、怎麼叫在 Core/Native。現在專注誰、怎麼調的、上次怎麼調的、誰讓給它、誰沒有回應（從幾點起、幾支）、表格的版面、優先順序的字是 vw_monitor 從發生過的事算出來的。
-/// 量到的值（CPU、記憶體、網路、誰吃最多）與黑盒子的紀錄只留在這一份 HelixStudio 開著的期間，不寫進資料庫。
+/// 從發生過的事算出來的都在 vw_monitor：現在專注誰、合起來怎麼讓、每一個軟體要怎麼調、哪幾筆要改回去、誰沒有回應（從幾點起、幾支）、每一個軟體的狀態、專注的名字、優先順序的六階、表格的版面。
+/// 量到的每一個軟體在查的時候交給它（MonitorStore 用 set_config 交進去），這裡只照 type 挑出來、攤成畫面要的形狀。
+/// 這裡做資料庫做不到的事（Windows 怎麼問、怎麼叫在 Core/Native）：問每一個程序、CPU、記憶體、網路、連線、元件、事件檢視器、ETW；叫 Windows 調優先順序、核心、CPU 使用率上限、記憶體、防火牆、QoS、結束、開機自動執行；
+/// 把同一個路徑的程序併成軟體、算速率與走勢、黑盒子的搜尋。這些量到的值與黑盒子的紀錄只留在這一份 HelixStudio 開著的期間，不寫進資料庫。
 /// 不定時量：畫面顯示出來、使用者做一個動作、Windows 通知程序開始或結束、事件檢視器寫進一筆時才量一次（Windows 通知來時叫建構時交進來的 changed，由畫面去量）。
+/// Windows 不讓做的（例：改不了優先順序）與 ETW 拆不開的那一種事收進 faults，攤監控台時交給畫面記進日誌。
 /// 畫面在背景執行緒呼叫，每一支都先拿鎖；黑盒子的紀錄由 ETW 那一條執行緒加進來，另一把鎖。
 /// </remarks>
 public class MonitorLogic
@@ -22,9 +25,6 @@ public class MonitorLogic
     private readonly object gate = new();
 
     private readonly MonitorStore store;
-
-    /// <summary>vw_monitor 的每一列：每量一次、寫過就重讀</summary>
-    private List<vw_monitor> rows;
 
     /// <summary>這一份 HelixStudio 有沒有系統管理員權限</summary>
     private readonly bool admin = Native.Admin();
@@ -54,6 +54,9 @@ public class MonitorLogic
 
     /// <summary>每一個軟體（路徑小寫，沒有路徑的是名稱小寫）：還在跑的是這一秒量到的，停止了的留著停止的那一刻</summary>
     private Dictionary<string, ProgramItem> programs = [];
+
+    /// <summary>上一次量時交給 vw_monitor 的每一個軟體：攤監控台時交同一份</summary>
+    private List<AskProgram> asked = [];
 
     /// <summary>上一次量的時刻，與每一個程序累計的 CPU 時間、讀寫、寫入（算速率用）</summary>
     private DateTime measuredAt = DateTime.Now;
@@ -91,9 +94,6 @@ public class MonitorLogic
     /// <summary>收進來的第幾筆：搜尋時只接著掃上一次之後進來的</summary>
     private long sequence;
 
-    /// <summary>寫過東西、vw_monitor 要重讀</summary>
-    private bool stale;
-
     private List<BoxLine> logged = [];
 
     /// <summary>搜尋結果（整台、這一個、這一個不篩）：接著上一次掃到的地方往下掃，不每次從頭；複製照它</summary>
@@ -102,11 +102,6 @@ public class MonitorLogic
     private readonly Found boxFound = new();
 
     private readonly Found boxAll = new();
-
-    /// <summary>上一次攤出來的字與它是哪一份：沒有新的就用同一份，不重組</summary>
-    private (string Sign, string Text) machineShown = (string.Empty, string.Empty);
-
-    private (string Sign, string Text) boxShown = (string.Empty, string.Empty);
 
     /// <summary>元件：看著元件分頁或換了一個程序才重讀</summary>
     private (int Pid, List<string> Paths) moduleCache = (0, []);
@@ -133,7 +128,7 @@ public class MonitorLogic
 
     private string startupsFor = string.Empty;
 
-    /// <summary>專注中已經調過的程序與調成哪一種（專注的那一個或讓給它的、優先順序、核心、上限、記憶體）：同一種不再調，所以專注中自己改過優先順序的照它自己設的；換了一種（例：它自己變成專注的、多了一個專注）才再調</summary>
+    /// <summary>專注中已經調過的程序與調成哪一種（vw_monitor 的 role）：同一種不再調，所以專注中自己改過優先順序的照它自己設的；換了一種（例：它自己變成專注的、多了一個專注）才再調</summary>
     private readonly Dictionary<int, string> touched = [];
 
     /// <summary>量過一次了：第一次量時，專注中已經調過的軟體現在的每一個程序都當作調過（HelixStudio 重開，不把使用者自己改過的再調回去）</summary>
@@ -157,14 +152,16 @@ public class MonitorLogic
 
     private string noticeAction = string.Empty;
 
-    /// <summary>開始監控：讀 vw_monitor；有系統管理員權限就開 ETW 與 CPU 使用率上限；背景讀事件檢視器並等新的；背景驗簽章</summary>
+    /// <summary>Windows 不讓做的、ETW 拆不開的：攤監控台時整份交給畫面記進日誌（ETW 那一條執行緒也加）</summary>
+    private readonly ConcurrentQueue<FaultItem> faults = new();
+
+    /// <summary>開始監控：有系統管理員權限就開 ETW 與 CPU 使用率上限；背景讀事件檢視器並等新的；背景驗簽章</summary>
     /// <param name="store">軟體監控的資料庫</param>
     /// <param name="changed">Windows 通知有事發生了（程序開始、程序結束、事件檢視器寫進一筆）：畫面照它量一次、重讀一次</param>
     public MonitorLogic(MonitorStore store, Action changed)
     {
-        // 讀發生過的事
+        // 軟體監控的資料庫
         this.store = store;
-        rows = store.QueryItems();
 
         // 看著的程序一結束，Windows 就通知（不用系統管理員權限）
         exits = new Native.Exits(changed);
@@ -172,7 +169,7 @@ public class MonitorLogic
         // CPU 使用率上限：HelixStudio 重開時用名字接回同一個
         cpuCap = admin ? new Native.CpuCap() : null;
 
-        // Windows 當下送出的事：一件一行，照送出它的程序認是哪一個軟體（程序剛開始時先問它的路徑）；收太多時丟掉最舊的十分之一
+        // Windows 當下送出的事：一件一行，照送出它的程序認是哪一個軟體（程序剛開始時先問它的路徑）；收太多時丟掉最舊的十分之一；一種事第一次拆不開時收進 faults
         trace = admin ? new Native.Trace(fact =>
         {
             var key = !fact.Started && pidKeys.TryGetValue(fact.Pid, out var known) ? known : Native.ImagePath(fact.Pid).ToLowerInvariant();
@@ -191,7 +188,7 @@ public class MonitorLogic
                     traced.RemoveRange(0, LineLimit / 10);
                     foreach (var (name, list) in tracedBy.ToList())
                     {
-                        list.RemoveRange(0, Before(list, floor));
+                        list.RemoveRange(0, Found.Before(list, floor));
                         _ = list.Count == 0 && tracedBy.Remove(name);
                     }
                 }
@@ -202,7 +199,7 @@ public class MonitorLogic
             {
                 changed();
             }
-        }) : null;
+        }, (error, kind) => faults.Enqueue(new FaultItem { action = "讀 Windows 當下送出的事", method = "Native.Trace", software = string.Empty, what = kind, error = error })) : null;
 
         // 事件檢視器：過去的讀一次，之後 Windows 寫進去一筆就加一筆
         new Thread(() =>
@@ -237,12 +234,12 @@ public class MonitorLogic
     #region 監控台
 
     /// <summary>量一次（畫面顯示、做一個動作、Windows 通知程序開始或結束、事件檢視器寫進一筆時）：問 Windows 每一個程序、沒有回應的視窗、GPU、網路、連線；併成軟體、算速率與走勢；
-    /// 照 vw_monitor 寫回發生的事：開始沒有回應、恢復、停止；專注的那一個停止了就結束專注；專注中把專注的調高、其他照勾的讓出（排除項目與 HelixStudio 自己不動）；結束了的專注改回去</summary>
+    /// 交給 vw_monitor，照它算好的叫 Windows 調：專注的調高、其他照勾的讓出、結束了的專注改回去；寫回發生的事：開始沒有回應、恢復、停止、專注的那一個停止了、調了什麼、改回去了</summary>
     public void Measure()
     {
         lock (gate)
         {
-            // 問 Windows
+            // 問 Windows：每一個程序、沒有回應的視窗、GPU、網路、連線、使用者正在看的、請勿打擾、可以用的核心
             // 時刻取在讀完每一個程序的 CPU 時間之後：讀程序本身要花時間，時刻先取的話兩次量測挨得很近時，間隔算短、CPU % 會超過 100
             var processes = Native.Processes();
             var now = DateTime.Now;
@@ -252,6 +249,7 @@ public class MonitorLogic
             sockets = Native.Sockets();
             foreground = Native.ForegroundPid();
             quiet = Native.Quiet();
+            var all = Native.Cores();
 
             // 正在結束的程序讀不到路徑：用上一次讀到的（不然它會多出一個只有名字的軟體，兩列都寫已停止）
             processes.Where(one => one.Path.Length == 0 && pathOf.ContainsKey(one.Pid)).ToList().ForEach(one => one.Path = pathOf[one.Pid]);
@@ -355,155 +353,119 @@ public class MonitorLogic
 
             trends.Keys.Except(live.Keys).ToList().ForEach(key => trends.Remove(key));
 
-            // 發生過的事算出來的現在：專注的每一個（可以同時好幾個）與它們的排除項目、還沒改回去的改動、沒有回應的
-            // 只在寫過東西之後才重讀：每一次量都問一次資料庫，軟體一多、開開關關時會一直讀
-            rows = stale ? store.QueryItems() : rows;
-            stale = false;
-            var focuses = rows.Where(row => row.type == "focus").ToList();
-            var excluded = rows.Where(row => row.type == "exclude" && focuses.Any(focus => focus.id == row.focus_id)).Select(row => $"{row.exe_path}".ToLowerInvariant()).ToHashSet();
-            var adjusts = rows.Where(row => row.type == "adjust").ToList();
-            var hangs = rows.Where(row => row.type == "hang").ToList();
-            var targets = focuses
-                .Select(row => (Focus: row, Program: live.GetValueOrDefault($"{row.exe_path}".ToLowerInvariant())))
-                .Where(one => one.Program is not null)
-                .GroupBy(one => one.Program!.Key)
-                .ToDictionary(group => group.Key, group => group.First().Focus);
+            // 把每一個軟體這一刻的樣子交給 vw_monitor，讀回它照發生過的事算好的：整份一列（合起來怎麼讓）、每一個要調的軟體、調過的、要改回去的、要寫回去的事
+            asked = [.. programs.Values.Select(p => new AskProgram { key = p.Key, ident = p.Ident, name = p.Name, path = p.Path, hung = p.Hung, stopped = p.Stopped, exit_code = p.ExitCode, priorities = [.. p.Priorities.Values], session = p.Session, critical = p.Critical })];
+            var rows = store.QueryItems(new AskItem { programs = asked, self = self, windows = windows, single = BitOperations.PopCount((ulong)all) <= 1, capper = cpuCap is not null, admin = admin });
+            var total = rows.Where(row => row.type == "total").First();
+            var roles = rows.Where(row => row.type == "role").ToList();
+            var helds = rows.Where(row => row.type == "adjust").ToList();
+            var undos = rows.Where(row => row.type == "undo").ToList();
+            var dues = rows.Where(row => row.type == "due").ToList();
+            var utc = now.ToUniversalTime();
 
-            // 其他軟體照每一個專注勾的合起來讓出：優先順序取最低的那一階、CPU 使用率上限取最小的；網路有一個是封鎖就封鎖，否則取最小的上傳頻寬上限
-            var giving = focuses.Where(row => row.give_cpu == true).ToList();
-            int? givePriority = giving.Count == 0 ? null : giving.Select(row => row.give_priority ?? BelowNormal).OrderBy(value => Array.IndexOf(Ranks, value)).Last();
-            var cap = giving.Select(row => row.cpu_cap ?? 0).Where(value => value > 0).DefaultIfEmpty(0).Min();
-            var giveMem = focuses.Any(row => row.give_mem == true);
-            var netting = focuses.Where(row => row.give_net == true).ToList();
-            var block = netting.Any(row => row.net_limit is null);
-            double? limit = netting.Count == 0 || block ? null : (double)netting.Min(row => row.net_limit!.Value);
-
-            // CPU 使用率上限：跟現在設的不一樣才改（專注全部都沒了就關掉）
+            // CPU 使用率上限：跟現在設的不一樣才改（專注全部都沒了就關掉）；Windows 不讓改的收進 faults
+            var cap = total.cpu_cap ?? 0;
             if (cpuCap is not null && cap != capNow)
             {
-                cpuCap.Rate(cap);
+                var refused = cpuCap.Rate(cap);
+                new[] { refused }.Where(one => one.Length > 0).ToList().ForEach(one => faults.Enqueue(new FaultItem { action = "專注", method = "MonitorLogic.Measure", software = string.Empty, what = $"其他軟體的 CPU 使用率上限 {cap}%", reason = one }));
                 capNow = cap;
             }
 
-            // 保留 1 顆核心：專注的那一支用全部核心少最前面那一顆；只有 1 顆核心的電腦不保留，即時照「高」套
-            var all = Native.Cores();
-            var single = BitOperations.PopCount((ulong)all) <= 1;
-            var spare = all & (all - 1);
-
             // 第一次量：專注中已經調過的軟體現在的程序都當作調過
-            foreach (var adjust in adjusts.Where(row => !measured && row.undo != true))
+            if (!measured)
             {
-                var key = $"{adjust.exe_path}".ToLowerInvariant();
-                live.GetValueOrDefault(key)?.Priorities.Keys.ToList().ForEach(pid => touched[pid] = "held");
+                helds.ForEach(row => live.GetValueOrDefault($"{row.row_key}")?.Priorities.Keys.ToList().ForEach(pid => touched[pid] = "held"));
             }
 
             measured = true;
 
-            // 專注全部都沒了：下一次專注從頭調
-            if (targets.Count == 0)
+            // 專注中、還在跑的都沒了：下一次專注從頭調
+            if (total.target_count == 0)
             {
                 touched.Clear();
             }
 
-            // 這一次要改回去的，與改回去之前是什麼優先順序、用哪幾顆核心
-            var restoring = adjusts.Where(row => row.undo == true).ToList();
-            var restoredFrom = restoring.GroupBy(row => $"{row.exe_path}".ToLowerInvariant()).ToDictionary(group => group.Key, group => group.Select(row => row.priority_from).FirstOrDefault(one => one is not null));
+            // 每一個要調的軟體：還沒調成這一種的程序照 vw_monitor 說的調（優先順序、保留全部核心少最前面那一顆、CPU 使用率上限、記憶體），要封鎖連線、加上傳頻寬上限的加一次；Windows 不讓做的收進 faults
+            // 第一次調的記一筆改之前、改之後；調過、後來的專注才勾網路或 CPU 使用率上限的補記一筆
+            var spare = all & (all - 1);
+            var qos = false;
+            List<monitor> adjusts = [];
+            List<monitor> extras = [];
+            foreach (var row in roles)
+            {
+                var p = live[$"{row.row_key}"];
+                var role = $"{row.role}";
+                var fresh = p.Priorities.Keys.Where(pid => touched.GetValueOrDefault(pid) != role && touched.GetValueOrDefault(pid) != "held").ToList();
+                var affinityFrom = row.spare == true ? Native.Affinity(p.MainPid) : null;
+                var refused = fresh.Select(pid => (What: $"優先順序（程序 {pid}）", Reason: row.priority_to is int value ? Native.SetPriority(pid, value) : string.Empty))
+                    .Concat(fresh.Where(_ => row.spare == true).Select(pid => (What: $"保留 1 顆核心（程序 {pid}）", Reason: Native.SetAffinity(pid, spare))))
+                    .Concat(fresh.Where(_ => row.cap_on == true).Select(pid => (What: $"CPU 使用率上限（程序 {pid}）", Reason: cpuCap!.Add(pid))))
+                    .Concat(fresh.Where(_ => row.trim == true).Select(pid => (What: $"釋放記憶體（程序 {pid}）", Reason: Native.Trim(pid))))
+                    .Where(one => one.Reason.Length > 0)
+                    .ToList();
+                fresh.ForEach(pid => touched[pid] = role);
+                var blockFault = row.blocked == true ? Native.Firewall(p.Path, true) : string.Empty;
+                var throttleFault = row.throttled == true ? Native.Throttle(p.Path, (double?)row.net_limit) : string.Empty;
+                var blocked = row.blocked == true && blockFault.Length == 0;
+                var throttled = row.throttled == true && throttleFault.Length == 0;
+                refused.Concat(new[] { (What: "封鎖連線", Reason: blockFault), (What: "上傳頻寬上限", Reason: throttleFault) }.Where(one => one.Reason.Length > 0))
+                    .ToList()
+                    .ForEach(one => faults.Enqueue(new FaultItem { action = "專注", method = "MonitorLogic.Measure", software = p.Ident, what = one.What, reason = one.Reason }));
+                qos = qos || throttled;
 
-            // 專注中：專注的每一個照它選的優先順序、保留 1 顆核心；其他在使用者工作階段裡、不是系統關鍵、不是 Windows 自己、不是 HelixStudio 自己、不是排除項目的軟體照勾的讓出；只調還沒調成這一種的程序
-            var mine = live.Values
-                .Where(p => p.Key != self && (targets.ContainsKey(p.Key) || (targets.Count > 0 && !excluded.Contains(p.Key) && p.Session != 0 && !p.Critical && p.Path.Length > 0 && !p.Path.StartsWith(windows, StringComparison.OrdinalIgnoreCase))))
-                .Select(p =>
+                // 第一次調的：記下改之前、改之後的優先順序與核心，放進 CPU 使用率上限沒有，加了防火牆規則、QoS 原則沒有；Windows 不讓改的，改之後是空的
+                if (row.held != true)
                 {
-                    var main = targets.ContainsKey(p.Key);
-                    var focus = main ? targets[p.Key] : focuses.First();
-                    var priority = main ? (focus.focus_priority == Realtime && single ? High : focus.focus_priority ?? High) : givePriority;
-                    long? affinity = main && !single ? spare : null;
-                    var capIt = !main && cap > 0 && cpuCap is not null;
-                    var trim = !main && giveMem;
-                    var role = $"{(main ? "focus" : "give")}:{priority}:{affinity}:{capIt}:{trim}";
-                    var fresh = p.Priorities.Keys.Where(pid => touched.GetValueOrDefault(pid) != role && touched.GetValueOrDefault(pid) != "held").ToList();
-                    var held = adjusts.Where(row => row.undo != true && $"{row.exe_path}".Equals(p.Ident, StringComparison.OrdinalIgnoreCase) && (!main || row.focus_id == focus.id)).ToList();
-                    var affinityFrom = affinity is null ? null : Native.Affinity(p.MainPid);
-                    var faults = fresh
-                        .Select(pid => priority is int value ? Native.SetPriority(pid, value) : string.Empty)
-                        .Concat(fresh.Where(_ => affinity is not null).Select(pid => Native.SetAffinity(pid, affinity!.Value)))
-                        .Concat(fresh.Where(_ => capIt).Select(pid => cpuCap!.Add(pid)))
-                        .Concat(fresh.Where(_ => trim).Select(Native.Trim))
-                        .ToList();
-                    fresh.ForEach(pid => touched[pid] = role);
-
-                    // 要封鎖連線、還沒加過：防火牆規則只加一次；要上傳頻寬上限、還沒加過：QoS 原則只加一次（後來的專注才勾網路的，也補上）
-                    var blocked = !main && block && !held.Any(row => row.blocked == true) && Native.Firewall(p.Path, true).Length == 0;
-                    var throttled = !main && limit is not null && !held.Any(row => row.throttled == true) && Native.Throttle(p.Path, limit).Length == 0;
-                    var capped = capIt && !held.Any(row => row.capped == true);
-                    return (Program: p, Focus: focus, Priority: priority, Affinity: affinity, AffinityFrom: affinityFrom, Capped: capped, Held: held.FirstOrDefault(), Done: faults.All(one => one.Length == 0), Blocked: blocked, Throttled: throttled,
-                        From: restoredFrom.GetValueOrDefault(p.Key) ?? p.Priorities.GetValueOrDefault(p.MainPid));
-                })
-                .ToList();
-
-            // 這一刻調了優先順序或核心的軟體：改回去時不再改它（例：讓出的變成專注的，已經調成「高」）
-            var setNow = mine.Where(one => one.Priority is not null || one.Affinity is not null).Select(one => one.Program.Key).ToHashSet();
-
-            // 寫回去的事
-            var utc = now.ToUniversalTime();
-            List<monitor> written =
-            [
-                // 開始沒有回應：Windows 說它沒有回應，而且還沒記著
-                .. live.Values
-                    .Where(p => p.Hung && !hangs.Any(row => $"{row.exe_path}".Equals(p.Ident, StringComparison.OrdinalIgnoreCase)))
-                    .Select(p => new monitor { type = "hang", exe_path = p.Ident, created_at = utc, updated_at = utc }),
-
-                // 記著沒有回應的：它恢復回應了，或已經停止
-                .. hangs
-                    .Where(row => live.GetValueOrDefault($"{row.exe_path}".ToLowerInvariant()) is not { Hung: true })
-                    .Select(row => new monitor { type = live.ContainsKey($"{row.exe_path}".ToLowerInvariant()) ? "recover" : "stop", exe_path = row.exe_path, created_at = utc, updated_at = utc }),
-
-                // 專注的那一個停止了：它那一次專注結束
-                .. focuses.Where(row => !targets.Values.Contains(row)).Select(row => new monitor { type = "unfocus", focus_id = row.id, created_at = utc, updated_at = utc }),
-
-                // 第一次調的軟體：記下改之前、改之後的優先順序與核心，放進 CPU 使用率上限沒有，加了防火牆規則、QoS 原則沒有
-                .. mine.Where(one => one.Held is null).Select(one => new monitor
-                {
-                    type = "adjust",
-                    exe_path = one.Program.Ident,
-                    focus_id = one.Focus.id,
-                    priority_from = one.From,
-                    priority_to = one.Done ? one.Priority : null,
-                    affinity_from = one.Affinity is null ? null : one.AffinityFrom ?? all,
-                    affinity_to = one.Done ? one.Affinity : null,
-                    capped = one.Capped,
-                    blocked = one.Blocked,
-                    throttled = one.Throttled,
-                    created_at = utc,
-                    updated_at = utc,
-                }),
+                    adjusts.Add(new monitor
+                    {
+                        type = "adjust",
+                        exe_path = row.exe_path,
+                        focus_id = row.focus_id,
+                        priority_from = row.priority_from ?? p.Priorities.GetValueOrDefault(p.MainPid),
+                        priority_to = refused.Count == 0 ? row.priority_to : null,
+                        affinity_from = row.spare == true ? affinityFrom ?? all : null,
+                        affinity_to = refused.Count == 0 && row.spare == true ? spare : null,
+                        capped = row.capped,
+                        blocked = blocked,
+                        throttled = throttled,
+                        created_at = utc,
+                        updated_at = utc,
+                    });
+                }
 
                 // 調過、後來的專注才勾網路或 CPU 使用率上限的：補記
-                .. mine.Where(one => one.Held is not null && (one.Blocked || one.Throttled || one.Capped)).Select(one => new monitor { type = "adjust", exe_path = one.Program.Ident, focus_id = one.Focus.id, capped = one.Capped, blocked = one.Blocked, throttled = one.Throttled, created_at = utc, updated_at = utc }),
-
-                // 要改回去的：還是調過的那個優先順序的程序改回去（使用者自己改過的、這一刻剛調過的不動）、核心改回去，拿掉防火牆規則、QoS 原則；之後再要讓出時重新調
-                .. restoring.Select(row =>
+                else if (blocked || throttled || row.capped == true)
                 {
-                    var p = live.GetValueOrDefault($"{row.exe_path}".ToLowerInvariant());
-                    var pids = p is null || setNow.Contains(p.Key) ? new Dictionary<int, int>() : p.Priorities;
-                    _ = pids.Where(one => row.priority_to is not null && one.Value == row.priority_to).Select(one => Native.SetPriority(one.Key, row.priority_from ?? Normal)).ToList();
-                    _ = pids.Where(_ => row.affinity_to is not null).Select(one => Native.SetAffinity(one.Key, row.affinity_from ?? all)).ToList();
-                    pids.Keys.ToList().ForEach(pid => touched.Remove(pid));
-                    _ = row.blocked == true && Native.Firewall($"{row.exe_path}", false).Length >= 0;
-                    _ = row.throttled == true && Native.Throttle($"{row.exe_path}", null).Length >= 0;
-                    return new monitor { type = "restore", adjust_id = row.id, created_at = utc, updated_at = utc };
-                }),
-            ];
+                    extras.Add(new monitor { type = "adjust", exe_path = row.exe_path, focus_id = row.focus_id, capped = row.capped, blocked = blocked, throttled = throttled, created_at = utc, updated_at = utc });
+                }
+            }
+
+            // 要改回去的：還是調過的那個優先順序的程序改回去（這一刻正在調它的不動）、核心改回去，拿掉防火牆規則、QoS 原則；之後再要讓出時重新調；Windows 不讓做的收進 faults
+            List<monitor> restores = [];
+            foreach (var row in undos)
+            {
+                var pids = row.row_key is null || row.set_now == true ? new Dictionary<int, int>() : live.GetValueOrDefault(row.row_key)?.Priorities ?? [];
+                var refused = pids.Where(one => row.priority_to is not null && one.Value == row.priority_to).Select(one => (What: $"改回優先順序（程序 {one.Key}）", Reason: Native.SetPriority(one.Key, row.priority_from!.Value)))
+                    .Concat(pids.Where(_ => row.affinity_to is not null).Select(one => (What: $"改回可以用的核心（程序 {one.Key}）", Reason: Native.SetAffinity(one.Key, row.affinity_from ?? all))))
+                    .Concat(new[] { row }.Where(_ => row.blocked == true).Select(_ => (What: "拿掉封鎖連線", Reason: Native.Firewall($"{row.exe_path}", false))))
+                    .Concat(new[] { row }.Where(_ => row.throttled == true).Select(_ => (What: "拿掉上傳頻寬上限", Reason: Native.Throttle($"{row.exe_path}", null))))
+                    .Where(one => one.Reason.Length > 0)
+                    .ToList();
+                pids.Keys.ToList().ForEach(pid => touched.Remove(pid));
+                refused.ForEach(one => faults.Enqueue(new FaultItem { action = "取消專注", method = "MonitorLogic.Measure", software = $"{row.exe_path}", what = one.What, reason = one.Reason }));
+                qos = qos || row.throttled == true;
+                restores.Add(new monitor { type = "restore", adjust_id = row.id, created_at = utc, updated_at = utc });
+            }
 
             // QoS 原則加過或拿掉過：請 Windows 重讀一次
-            if (mine.Any(one => one.Throttled) || restoring.Any(row => row.throttled == true))
+            if (qos)
             {
                 Native.RefreshQos();
             }
 
-            Insert(written);
-            rows = stale ? store.QueryItems() : rows;
-            stale = false;
+            // 寫回發生的事：開始沒有回應、恢復或停止了、專注的那一個停止了（它那一次專注結束），調了什麼、補記的、改回去了
+            store.InsertMonitorList([.. dues.Select(row => new monitor { type = row.write_type!, exe_path = row.exe_path, focus_id = row.focus_id, created_at = utc, updated_at = utc }), .. adjusts, .. extras, .. restores]);
         }
     }
 
@@ -513,21 +475,20 @@ public class MonitorLogic
     {
         lock (gate)
         {
-            // 剛做的動作寫過東西（例：專注、調了表格的欄）：先重讀
-            rows = stale ? store.QueryItems() : rows;
-            stale = false;
-
-            // 發生過的事算出來的現在：專注的每一個（先專注的在前）與它們的名字、排除項目
-            var focuses = rows.Where(row => row.type == "focus").ToList();
-            var focusKeys = focuses.Select(row => $"{row.exe_path}".ToLowerInvariant()).ToList();
-            var excluded = rows.Where(row => row.type == "exclude" && focuses.Any(focus => focus.id == row.focus_id)).Select(row => $"{row.exe_path}".ToLowerInvariant()).ToHashSet();
-            var adjusts = rows.Where(row => row.type == "adjust" && row.undo != true).ToList();
+            // 把上一次量到的每一個軟體與對話框上選的交給 vw_monitor，讀回它算好的：整份一列（專注的名字、讓出的、對話框）、每一個軟體的狀態、沒有回應的、其他軟體可以選的階、兩張表的版面
+            var draft = ask.Draft;
+            var rows = store.QueryItems(new AskItem { programs = asked, self = self, windows = windows, admin = admin, draft = draft is null ? null : new AskDraft { key = draft.Key, up = draft.Up, down = draft.Down, free = draft.Free } });
+            var total = rows.Where(row => row.type == "total").First();
+            var states = rows.Where(row => row.type == "program").ToDictionary(row => $"{row.row_key}");
+            var hangRows = rows.Where(row => row.type == "hang").ToList();
+            var lowers = rows.Where(row => row.type == "lower").Select(row => $"{row.level}").ToList();
             var layouts = rows.Where(row => row.type == "layout").ToDictionary(row => $"{row.table_name}", row => $"{row.layout}");
-            Func<string, string> nameOf = key => programs.GetValueOrDefault(key)?.Name ?? Path.GetFileNameWithoutExtension(key);
 
-            // 好幾支的名字：兩支以內寫名字，再多寫第一支加總數
-            Func<List<string>, string> names = keys => keys.Count <= 2 ? string.Join("、", keys.Select(nameOf)) : $"{nameOf(keys[0])} 等 {keys.Count} 支";
-            var focusName = names(focusKeys);
+            // 專注的那一支調低到其他軟體不再比它低：其他軟體跟著落到 vw_monitor 算的那一階
+            if (draft is not null)
+            {
+                draft.Down = $"{total.down_level}";
+            }
 
             // 閃退：事件檢視器裡這個檔名的 Application Error 1000；事件檢視器多了紀錄才重數（每一次都把整份事件檢視器數一遍很吃 CPU）
             lock (lineGate)
@@ -536,14 +497,7 @@ public class MonitorLogic
                 crashesAt = logged.Count;
             }
 
-            // 每一個軟體的狀態：停止了照結束代碼；專注中；讓給專注的那幾個（自己改過優先順序的、排除的不算）；執行中
-            var states = programs.Values.ToDictionary(p => p.Key, p =>
-                p.Stopped ? (Text: p.ExitCode is null ? "已停止" : p.ExitCode == 0 ? "已停止 · 成功" : $"已停止 · 失敗（結束代碼 {p.ExitCode}）", Ink: p.ExitCode is null ? string.Empty : p.ExitCode == 0 ? "Success" : "Danger", Bold: false)
-                : focusKeys.Contains(p.Key) ? (Text: "專注中", Ink: "Accent", Bold: true)
-                : !excluded.Contains(p.Key) && adjusts.Any(row => $"{row.exe_path}".ToLowerInvariant() == p.Key && (row.priority_to is null || p.Priorities.ContainsValue(row.priority_to.Value))) ? (Text: $"讓給 {focusName}", Ink: string.Empty, Bold: false)
-                : (Text: "執行中", Ink: string.Empty, Bold: false));
-
-            // 軟體清單：名稱、路徑或簽章者有打的字的每一個（不分大小寫）；檔案總管「複製路徑」帶的雙引號不算；停止了的數字寫空的（表格寫「—」）；沒有系統管理員權限量不到下載、上傳
+            // 軟體清單：名稱、路徑或簽章者有打的字的每一個（不分大小寫）；檔案總管「複製路徑」帶的雙引號不算；停止了的數字寫空的（表格寫「—」）；沒有系統管理員權限量不到下載、上傳；狀態照 vw_monitor
             var netShown = trace is { Fault.Length: 0 };
             var query = ask.ProgramQuery.Trim().Trim('"').Trim();
             var listed = programs.Values
@@ -571,18 +525,18 @@ public class MonitorLogic
                     crash = Shown("count", crashes.GetValueOrDefault(p.Exe.ToLowerInvariant())),
                     crash_value = crashes.GetValueOrDefault(p.Exe.ToLowerInvariant()),
                     signer = signers.GetValueOrDefault(p.Path) is { } s ? s.Signed ? s.Name : s.Fault.Length > 0 ? s.Fault : "沒有數位簽章" : string.Empty,
-                    state = states[p.Key].Text,
-                    state_ink = states[p.Key].Ink,
-                    state_bold = states[p.Key].Bold,
+                    state = $"{states[p.Key].state}",
+                    state_ink = $"{states[p.Key].state_ink}",
+                    state_bold = states[p.Key].state_bold == true,
                     gpu = p.Stopped ? string.Empty : Shown("%", p.Gpu),
                     gpu_value = p.Stopped ? null : p.Gpu,
                     threads = p.Stopped ? string.Empty : Shown("count", p.Threads),
                     threads_value = p.Stopped ? null : p.Threads,
                     handles = p.Stopped ? string.Empty : Shown("count", p.Handles),
                     handles_value = p.Stopped ? null : p.Handles,
-                    top = focusKeys.Contains(p.Key),
+                    top = states[p.Key].focused == true,
                     self = p.Key == self,
-                    focus_text = focusKeys.Contains(p.Key) ? "取消專注" : "專注…",
+                    focus_text = $"{states[p.Key].focus_text}",
                     off = !admin || p.Stopped,
                     why = !admin ? "要系統管理員權限" : p.Stopped ? "已停止" : string.Empty,
                 })
@@ -611,8 +565,8 @@ public class MonitorLogic
                 machineCount = traced.Count + logged.Count;
                 if (ask.Shown && ask.Machine)
                 {
-                    Scan(machineFound, "*", machineQuery, traced, logged, _ => true, one => $"{owner(one)}  {one.Exe}  {one.Source}  {one.Content}");
-                    machineText = Text(ref machineShown, machineFound, one => $"{one.Time:yyyy-MM-dd HH:mm:ss}  {one.Exe}  {one.Source}  {one.Content}");
+                    machineFound.Scan("*", machineQuery, traced, logged, _ => true, one => $"{owner(one)}  {one.Exe}  {one.Source}  {one.Content}");
+                    machineText = machineFound.Text(LineShown, one => $"{one.Time:yyyy-MM-dd HH:mm:ss}  {one.Exe}  {one.Source}  {one.Content}");
                 }
 
                 // 這一個：它自己做的事、事件檢視器裡它的紀錄，與它啟動之後整台的紀錄（例：顯示卡）；照來源或內容搜
@@ -620,11 +574,11 @@ public class MonitorLogic
                 {
                     var own = tracedBy.GetValueOrDefault(picked.Key) ?? [];
                     Func<BoxLine, bool> mine = one => one.Exe.Equals(picked.Exe, StringComparison.OrdinalIgnoreCase) || (one.Exe.Length == 0 && one.Time >= started && one.Time <= (picked.StoppedAt ?? DateTime.MaxValue));
-                    Scan(boxAll, picked.Key, string.Empty, own, logged, mine, _ => string.Empty);
+                    boxAll.Scan(picked.Key, string.Empty, own, logged, mine, _ => string.Empty);
                     boxTotal = boxAll.Etw.Count + boxAll.Logs.Count;
-                    Scan(boxFound, picked.Key, boxQuery, own, logged, mine, one => $"{one.Source}  {one.Content}");
+                    boxFound.Scan(picked.Key, boxQuery, own, logged, mine, one => $"{one.Source}  {one.Content}");
                     boxCount = boxFound.Etw.Count + boxFound.Logs.Count;
-                    boxText = ask.Shown && ask.Tab == "box" ? Text(ref boxShown, boxFound, one => $"{one.Time:yyyy-MM-dd HH:mm:ss}  {one.Source}  {one.Content}") : string.Empty;
+                    boxText = ask.Shown && ask.Tab == "box" ? boxFound.Text(LineShown, one => $"{one.Time:yyyy-MM-dd HH:mm:ss}  {one.Source}  {one.Content}") : string.Empty;
                 }
             }
 
@@ -669,18 +623,11 @@ public class MonitorLogic
                 location = one.Location,
             }).ToList();
 
-            // 專注時其他軟體讓出的：專注的那一個照它自己勾的（以「、」隔開）；提醒上照全部勾的合起來（最後一樣用「與」接）
-            var gives = new[] { (Key: "cpu", Word: "CPU、磁碟"), (Key: "mem", Word: "記憶體"), (Key: "net", Word: "網路") };
-            Func<IEnumerable<vw_monitor>, List<string>> chosen = list => [.. gives.Where(one => list.Any(row => one.Key switch { "cpu" => row.give_cpu == true, "mem" => row.give_mem == true, _ => row.give_net == true })).Select(one => one.Word)];
-            Func<string, string> giveText = key => string.Join("、", chosen(focuses.Where(row => $"{row.exe_path}".ToLowerInvariant() == key)).DefaultIfEmpty("只調高優先順序"));
-            var allGives = chosen(focuses);
-            var givesText = allGives.Count <= 1 ? string.Join(string.Empty, allGives) : $"{string.Join("、", allGives.SkipLast(1))}與{allGives[^1]}";
-
-            // 沒有回應的每一個：卡最久的在前；從幾點起；它自己還在不在動；同一時間各項吃最多的是誰
-            var hangs = rows.Where(row => row.type == "hang").Select(row => (Row: row, Program: programs.GetValueOrDefault($"{row.exe_path}".ToLowerInvariant()))).Where(one => one.Program is { Stopped: false }).ToList();
-            var hangViews = hangs.Select(one =>
+            // 沒有回應的每一個（vw_monitor 排好：卡最久的在前、從幾點起、幾支）：它自己還在不在動；同一時間各項吃最多的是誰
+            var hangViews = hangRows.Select(row =>
             {
-                var others = programs.Values.Where(p => !p.Stopped && p.Key != one.Program!.Key).ToList();
+                var program = programs[$"{row.row_key}"];
+                var others = programs.Values.Where(p => !p.Stopped && p.Key != program.Key).ToList();
                 var tops = new[]
                     {
                         (Word: "CPU", Who: others.MaxBy(p => p.Cpu), Text: (Func<ProgramItem, string>)(p => Shown("%", p.Cpu))),
@@ -699,22 +646,22 @@ public class MonitorLogic
                     .Where(one => one.Items.Count > 0)
                     .Take(1)
                     .Select(one => $"{one.Name} {string.Join("、", one.Items.Select(top => $"{top.Word} {top.Text(top.Who!)}"))}");
-                var moving = one.Program!.Cpu >= 0.05 || one.Program.Write > 0;
+                var moving = program.Cpu >= 0.05 || program.Write > 0;
                 return new HangView
                 {
-                    key = one.Program.Key,
-                    name = one.Program.Name,
-                    tail = hangs.Count > 1 ? $"等 {hangs.Count} 支沒有回應" : "沒有回應",
-                    since_text = $"{one.Row.since_text}",
+                    key = program.Key,
+                    name = program.Name,
+                    tail = $"{row.tail}",
+                    since_text = $"{row.since_text}",
                     word = moving ? "它還在動" : "它沒在動",
                     idle = !moving,
-                    cpu = Shown("%", one.Program.Cpu),
-                    write = Shown("rate", one.Program.Write),
+                    cpu = Shown("%", program.Cpu),
+                    write = Shown("rate", program.Write),
                     tops = string.Join(" · ", tops.Select(group => $"{group.First().Who!.Name}：{string.Join("、", group.Select(top => $"{top.Word} {top.Text(top.Who!)}"))}")),
                     alert_tops = string.Join(string.Empty, alertTop),
-                    focused = focusKeys.Contains(one.Program.Key),
-                    gives = givesText,
-                    front = one.Program.Priorities.ContainsKey(foreground) || quiet,
+                    focused = row.focused == true,
+                    gives = $"{row.gives_text}",
+                    front = program.Priorities.ContainsKey(foreground) || quiet,
                 };
             }).ToList();
 
@@ -736,17 +683,9 @@ public class MonitorLogic
                     : new MetricRow { label = one.Label })
                 .ToList();
             var pickedRow = listed.FirstOrDefault(row => row.key == picked?.Key);
+            var pickedState = picked is null ? null : states[picked.Key];
 
-            // 專注對話框：勾選旁的說明照詳細裡現在選的寫；其他軟體只列比專注的那一支低的階；排除項目的清單照打開那一刻排好的順序，最多 50 支
-            var draft = ask.Draft;
-            if (draft is not null && Array.IndexOf(Levels, draft.Down) <= Array.IndexOf(Levels, draft.Up))
-            {
-                // 專注的那一支調低到其他軟體不再比它低：其他軟體跟著落到它下一階
-                draft.Down = Levels[Math.Min(Array.IndexOf(Levels, draft.Up) + 1, Levels.Length - 1)];
-            }
-
-            var dialogFor = draft is null ? null : programs.GetValueOrDefault(draft.Key);
-            var dialogName = dialogFor?.Name ?? nameOf(draft?.Key ?? string.Empty);
+            // 排除項目的清單：名稱、檔名或路徑有打的字的每一個；照打開那一刻排好的順序，最多 50 支；要專注的、HelixStudio 自己、已停止的不在清單上，寫為什麼
             var addQuery = (draft?.Query ?? string.Empty).Trim();
             Func<ProgramItem, string> why = x => x.Key == draft?.Key ? "要專注的就是它" : x.Key == self ? "一律排除" : x.Stopped && draft?.Free.Contains(x.Key) != true ? "已停止" : string.Empty;
             var found = draft is not { Adding: true } ? [] : programs.Values.Where(x => addQuery.Length == 0 || x.Name.Contains(addQuery, StringComparison.OrdinalIgnoreCase) || x.Exe.Contains(addQuery, StringComparison.OrdinalIgnoreCase) || x.Path.Contains(addQuery, StringComparison.OrdinalIgnoreCase)).ToList();
@@ -755,12 +694,19 @@ public class MonitorLogic
             // 專注時寫進日誌的那一句：照按下專注時對話框上的
             var summary = draft is null ? string.Empty : string.Join("、", new[]
                 {
-                    $"{dialogName} 優先順序「{draft.Up}」{(BitOperations.PopCount((ulong)Native.Cores()) > 1 ? "、保留 1 顆核心" : string.Empty)}",
+                    $"{total.dialog_name} 優先順序「{draft.Up}」{(BitOperations.PopCount((ulong)Native.Cores()) > 1 ? "、保留 1 顆核心" : string.Empty)}",
                     draft.Cpu ? $"其他軟體「{draft.Down}」{(draft.Cap.Trim().Length > 0 ? $"、CPU 使用率上限 {draft.Cap.Trim()}%" : string.Empty)}" : string.Empty,
                     draft.Mem ? "已釋放其他軟體的記憶體" : string.Empty,
                     draft.Net ? draft.NetMode == "limit" ? $"其他軟體上傳頻寬上限 {draft.NetLimit} MB/s" : "其他軟體封鎖連線" : string.Empty,
-                    draft.Free.Count > 0 ? $"排除 {names(draft.Free)}" : string.Empty,
+                    draft.Free.Count > 0 ? $"排除 {total.free_text}" : string.Empty,
                 }.Where(one => one.Length > 0));
+
+            // Windows 不讓做的、ETW 拆不開的：整份交給畫面記進日誌
+            List<FaultItem> failed = [];
+            while (faults.TryDequeue(out var fault))
+            {
+                failed.Add(fault);
+            }
 
             return new BoardView
             {
@@ -790,11 +736,12 @@ public class MonitorLogic
                 tab_net = ask.Tab == "net",
                 tab_module = ask.Tab == "module",
                 tab_info = ask.Tab == "info",
+                faults = failed,
                 dialog = draft is null ? null : new DialogView
                 {
                     key = draft.Key,
-                    name = dialogName,
-                    note = $"{dialogName} 優先順序調成「{draft.Up}」，其他軟體照勾的讓給它{(focusKeys.Count > 0 && !focusKeys.Contains(draft.Key) ? $"；和 {focusName} 一起專注" : string.Empty)}",
+                    name = $"{total.dialog_name}",
+                    note = $"{total.dialog_name} 優先順序調成「{draft.Up}」，其他軟體照勾的讓給它{total.together}",
                     give_cpu = draft.Cpu,
                     give_mem = draft.Mem,
                     give_net = draft.Net,
@@ -802,17 +749,17 @@ public class MonitorLogic
                     mem_help = "其他軟體沒在用的記憶體還給系統",
                     net_help = draft.NetMode == "limit" ? $"其他軟體上傳頻寬上限 {draft.NetLimit} MB/s" : "其他軟體封鎖連線",
                     detail_open = draft.Open,
-                    up_label = $"{dialogName} 的優先順序",
+                    up_label = $"{total.dialog_name} 的優先順序",
                     up = draft.Up,
                     down = draft.Down,
-                    down_levels = [.. Levels.Skip(Array.IndexOf(Levels, draft.Up) + 1)],
+                    down_levels = lowers,
                     cpu_on = draft.Cpu,
                     cpu_cap = draft.Cap,
                     net_on = draft.Net,
                     net_mode = draft.NetMode,
                     net_limit_on = draft.Net && draft.NetMode == "limit",
                     net_limit = draft.NetLimit,
-                    free_text = draft.Free.Count == 0 ? "沒有" : names(draft.Free),
+                    free_text = $"{total.free_text}",
                     adding = draft.Adding,
                     add_query = draft.Query,
                     adds = [.. hits.Take(AddShown).Select(x => new ExcludeRow { key = x.Key, name = x.Name, path = x.Ident, on = draft.Free.Contains(x.Key) })],
@@ -823,20 +770,20 @@ public class MonitorLogic
                     fault = draft.Fault,
                     summary = summary,
                 },
-                detail = picked is null ? null : new DetailView
+                detail = picked is null || pickedState is null ? null : new DetailView
                 {
                     key = picked.Key,
                     name = picked.Name,
                     path = picked.Ident,
                     state = picked.Stopped
-                        ? $"{states[picked.Key].Text} · {picked.StoppedAt:yyyy-MM-dd HH:mm:ss} 停止"
-                        : string.Join(" · ", new[] { states[picked.Key].Text == "執行中" ? string.Empty : states[picked.Key].Text, "執行中", picked.Start is null ? string.Empty : $"已執行 {Shown("span", (measuredAt - picked.Start.Value).TotalSeconds)}" }.Where(one => one.Length > 0)),
-                    state_ink = picked.Stopped ? states[picked.Key].Ink : focusKeys.Contains(picked.Key) ? "Accent" : "TextMuted",
-                    state_bold = picked.Stopped || focusKeys.Contains(picked.Key),
+                        ? $"{pickedState.state} · {picked.StoppedAt:yyyy-MM-dd HH:mm:ss} 停止"
+                        : string.Join(" · ", new[] { $"{pickedState.state_extra}", "執行中", picked.Start is null ? string.Empty : $"已執行 {Shown("span", (measuredAt - picked.Start.Value).TotalSeconds)}" }.Where(one => one.Length > 0)),
+                    state_ink = $"{pickedState.detail_ink}",
+                    state_bold = pickedState.detail_bold == true,
                     self = picked.Key == self,
                     control = picked.Key != self,
-                    focused = focusKeys.Contains(picked.Key),
-                    focus_value = picked.Stopped ? "已停止" : !admin ? "要系統管理員權限" : focusKeys.Contains(picked.Key) ? giveText(picked.Key) : states[picked.Key].Text.StartsWith("讓給", StringComparison.Ordinal) ? states[picked.Key].Text : string.Empty,
+                    focused = pickedState.focused == true,
+                    focus_value = $"{pickedState.focus_value}",
                     end_value = picked.Stopped ? "已停止" : !admin ? "要系統管理員權限" : "它沒存的工作會不見",
                     off = !admin || picked.Stopped,
                     metrics = metrics,
@@ -868,12 +815,15 @@ public class MonitorLogic
     {
         lock (gate)
         {
+            // 記下複製過的是哪一個黑盒子（按鈕換成「已複製」）
             copied = key.Length == 0 ? "*" : key;
+
+            // 搜到的全部照時間接起來，一筆一行
             lock (lineGate)
             {
                 return key.Length == 0
-                    ? string.Join(Environment.NewLine, Merge(machineFound, int.MaxValue).Select(one => $"{one.Time:yyyy-MM-dd HH:mm:ss}  {one.Exe}  {one.Source}  {one.Content}"))
-                    : string.Join(Environment.NewLine, Merge(boxFound, int.MaxValue).Select(one => $"{one.Time:yyyy-MM-dd HH:mm:ss}  {one.Source}  {one.Content}"));
+                    ? string.Join(Environment.NewLine, machineFound.Merge(int.MaxValue).Select(one => $"{one.Time:yyyy-MM-dd HH:mm:ss}  {one.Exe}  {one.Source}  {one.Content}"))
+                    : string.Join(Environment.NewLine, boxFound.Merge(int.MaxValue).Select(one => $"{one.Time:yyyy-MM-dd HH:mm:ss}  {one.Source}  {one.Content}"));
             }
         }
     }
@@ -896,11 +846,10 @@ public class MonitorLogic
         {
             // 這一張表現在的版面
             var now = DateTime.UtcNow;
-            var held = rows.FirstOrDefault(row => row.type == "layout" && row.table_name == table);
+            var held = store.QueryItem(table).Where(row => row.type == "layout").Select(row => row.layout).FirstOrDefault();
 
             // 一樣就不記
-            Insert([.. new[] { layout }.Where(one => one != held?.layout).Select(one => new monitor { type = "layout", table_name = table, layout = one, created_at = now, updated_at = now })]);
-            rows = layout != held?.layout ? store.QueryItems() : rows;
+            store.InsertMonitorList([.. new[] { layout }.Where(one => one != held).Select(one => new monitor { type = "layout", table_name = table, layout = one, created_at = now, updated_at = now })]);
 
             return new Answer { kind = "success", message = string.Empty };
         }
@@ -917,24 +866,27 @@ public class MonitorLogic
         lock (gate)
         {
             // 這一支最近那一次專注與它的排除項目
-            var ident = programs.GetValueOrDefault(key)?.Ident ?? key;
-            var last = rows.FirstOrDefault(row => row.type == "last" && $"{row.exe_path}".Equals(ident, StringComparison.OrdinalIgnoreCase));
-            var free = rows.Where(row => row.type == "exclude" && last is not null && row.focus_id == last.id).Select(row => $"{row.exe_path}".ToLowerInvariant()).ToList();
+            var rows = store.QueryItem(programs.GetValueOrDefault(key)?.Ident ?? key);
+            var free = rows.Where(row => row.type == "exclude").Select(row => $"{row.exe_path}".ToLowerInvariant()).ToList();
 
             // 照上次的帶出來；沒有上次照預設
-            return new FocusDraft
-            {
-                Key = key,
-                Cpu = last?.give_cpu ?? true,
-                Mem = last?.give_mem ?? true,
-                Net = last?.give_net ?? false,
-                Up = last?.focus_level ?? "高",
-                Down = last?.give_level ?? "在標準以下",
-                Cap = last?.cpu_cap?.ToString(CultureInfo.InvariantCulture) ?? string.Empty,
-                NetMode = last?.net_limit is null ? "block" : "limit",
-                NetLimit = last?.net_limit?.ToString("0.#", CultureInfo.InvariantCulture) ?? "10",
-                Free = free,
-            };
+            return rows
+                .Where(row => row.type == "last")
+                .Select(row => new FocusDraft
+                {
+                    Key = key,
+                    Cpu = row.give_cpu == true,
+                    Mem = row.give_mem == true,
+                    Net = row.give_net == true,
+                    Up = $"{row.focus_level}",
+                    Down = $"{row.give_level}",
+                    Cap = $"{row.cap_text}",
+                    NetMode = $"{row.net_mode}",
+                    NetLimit = $"{row.limit_text}",
+                    Free = free,
+                })
+                .DefaultIfEmpty(new FocusDraft { Key = key, Free = free })
+                .First();
         }
     }
 
@@ -954,15 +906,17 @@ public class MonitorLogic
     {
         lock (gate)
         {
-            // 那一個、它現在的專注（重新專注時先結束它原本那一次；別的軟體的專注照舊）
+            // 那一個軟體、它現在的專注（重新專注時先結束它原本那一次；別的軟體的專注照舊）、六階寫進 Windows 的值
             var program = programs.GetValueOrDefault(draft.Key);
-            var current = rows.FirstOrDefault(row => row.type == "focus" && $"{row.exe_path}".Equals(program?.Ident, StringComparison.OrdinalIgnoreCase));
+            var rows = store.QueryItem(program?.Ident ?? draft.Key);
+            var current = rows.Where(row => row.type == "focus").ToList();
+            var levels = rows.Where(row => row.type == "level").ToDictionary(row => $"{row.level}", row => row.priority);
             var cap = int.TryParse(draft.Cap.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var capValue) ? capValue : (int?)null;
             var limit = double.TryParse(draft.NetLimit.Trim(), NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var limitValue) ? limitValue : (double?)null;
             var now = DateTime.UtcNow;
 
-            // 做不到的原因
-            var faults = new[]
+            // 做不到的原因先全部收齊
+            var reasons = new[]
                 {
                     (Fault: !admin, Text: "沒有系統管理員權限，專注不了"),
                     (Fault: program is null or { Stopped: true }, Text: "這個軟體已經停止了"),
@@ -974,7 +928,7 @@ public class MonitorLogic
                 .Select(one => one.Text)
                 .ToList();
 
-            // 它原本有專注就先結束，再記這一次（詳細裡調的都記在這一列，下次專注它照這一份帶出來）
+            // 都做得到：它原本有專注就先結束，再記這一次（詳細裡調的都記在這一列，下次專注它照這一份帶出來）
             var focus = new monitor
             {
                 type = "focus",
@@ -982,28 +936,23 @@ public class MonitorLogic
                 give_cpu = draft.Cpu,
                 give_mem = draft.Mem,
                 give_net = draft.Net,
-                focus_priority = Values.GetValueOrDefault(draft.Up, High),
-                give_priority = Values.GetValueOrDefault(draft.Down, BelowNormal),
+                focus_priority = levels.GetValueOrDefault(draft.Up),
+                give_priority = levels.GetValueOrDefault(draft.Down),
                 cpu_cap = draft.Cap.Trim().Length > 0 ? cap : null,
                 net_limit = draft.NetMode == "limit" && limit is not null ? (decimal)Math.Round(limit.Value, 1) : null,
                 created_at = now,
                 updated_at = now,
             };
-            Insert(faults.Count > 0 ? [] :
-            [
-                .. new[] { current }.Where(row => row is not null).Select(row => new monitor { type = "unfocus", focus_id = row!.id, created_at = now, updated_at = now }),
-                focus,
-            ]);
+            store.InsertMonitorList(reasons.Count > 0 ? [] : [.. current.Select(row => new monitor { type = "unfocus", focus_id = row.id, created_at = now, updated_at = now }), focus]);
 
             // 排除項目：照常跑、照常連網路，指回這一次專注
-            Insert([.. draft.Free.Where(_ => faults.Count == 0).Select(key => new monitor { type = "exclude", exe_path = programs.GetValueOrDefault(key)?.Ident ?? key, focus_id = focus.id, created_at = now, updated_at = now })]);
-            rows = faults.Count > 0 ? rows : store.QueryItems();
+            store.InsertMonitorList([.. draft.Free.Where(_ => reasons.Count == 0).Select(key => new monitor { type = "exclude", exe_path = programs.GetValueOrDefault(key)?.Ident ?? key, focus_id = focus.id, created_at = now, updated_at = now })]);
             notice = string.Empty;
 
-            return faults
+            return reasons
                 .Take(1)
                 .Select(one => new Answer { kind = "error", message = one })
-                .DefaultIfEmpty(new Answer { kind = "success", message = $"專注 {program!.Name}" })
+                .DefaultIfEmpty(new Answer { kind = "success", message = $"專注 {program?.Name}" })
                 .First();
         }
     }
@@ -1014,11 +963,12 @@ public class MonitorLogic
     {
         lock (gate)
         {
-            var current = rows.FirstOrDefault(row => row.type == "focus" && $"{row.exe_path}".ToLowerInvariant() == key);
+            // 它現在的專注
+            var current = store.QueryItem(programs.GetValueOrDefault(key)?.Ident ?? key).Where(row => row.type == "focus").ToList();
             var now = DateTime.UtcNow;
 
-            Insert([.. new[] { current }.Where(row => row is not null).Select(row => new monitor { type = "unfocus", focus_id = row!.id, created_at = now, updated_at = now })]);
-            rows = current is null ? rows : store.QueryItems();
+            // 記下這一次專注結束
+            store.InsertMonitorList([.. current.Select(row => new monitor { type = "unfocus", focus_id = row.id, created_at = now, updated_at = now })]);
             notice = string.Empty;
 
             return new Answer { kind = "success", message = "已取消專注" };
@@ -1034,19 +984,23 @@ public class MonitorLogic
             // 那一個還在跑的每一個程序
             var program = programs.GetValueOrDefault(key);
 
-            // 叫 Windows 結束每一個程序；做不到照它說的原因
-            List<string> faults = !admin ? ["沒有系統管理員權限，結束不了"]
-                : program is not { Stopped: false } ? ["這個軟體已經停止了"]
-                : program.Key == self ? ["HelixStudio 自己 · 不讓出、不被調"]
-                : [.. program.Priorities.Keys.Select(Native.Terminate).Where(one => one.Length > 0).Distinct()];
-            notice = string.Join("；", faults);
+            // 做不到的原因先全部收齊
+            var reasons = new[]
+                {
+                    (Fault: !admin, Text: "沒有系統管理員權限，結束不了"),
+                    (Fault: program is not { Stopped: false }, Text: "這個軟體已經停止了"),
+                    (Fault: program?.Key == self, Text: "HelixStudio 自己 · 不讓出、不被調"),
+                }
+                .Where(one => one.Fault)
+                .Select(one => one.Text)
+                .ToList();
+
+            // 都做得到：叫 Windows 結束每一個程序，收 Windows 說做不到的原因
+            List<string> refused = reasons.Count > 0 ? [] : program!.Priorities.Keys.Select(Native.Terminate).Where(one => one.Length > 0).Distinct().ToList();
+            notice = string.Join("；", reasons.Take(1).Concat(refused));
             noticeAction = "結束";
 
-            return faults
-                .Take(1)
-                .Select(_ => new Answer { kind = "error", message = notice })
-                .DefaultIfEmpty(new Answer { kind = "success", message = $"已結束 {program!.Name}" })
-                .First();
+            return new Answer { kind = notice.Length > 0 ? "error" : "success", message = notice.Length > 0 ? notice : $"已結束 {program?.Name}" };
         }
     }
 
@@ -1080,6 +1034,7 @@ public class MonitorLogic
     {
         lock (gate)
         {
+            // 叫檔案總管開；開不了照 Windows 說的原因
             var why = Native.Reveal(path);
             notice = why;
             noticeAction = "開啟所在資料夾";
@@ -1097,6 +1052,7 @@ public class MonitorLogic
     {
         lock (gate)
         {
+            // 叫工作排程器以系統管理員啟動；沒同意照 Windows 說的原因
             var code = Native.Elevate(TaskName);
             notice = code switch { 0 => string.Empty, 1223 => "沒有同意系統管理員權限", _ => new System.ComponentModel.Win32Exception(code).Message };
             noticeAction = "以系統管理員重新開啟";
@@ -1140,135 +1096,10 @@ public class MonitorLogic
 
     #endregion
 
-    #region 黑盒子
-
-    /// <summary>寫發生的事；寫了東西，下一次量時重讀 vw_monitor</summary>
-    /// <param name="list">要寫的那幾筆；沒有就不寫</param>
-    private void Insert(List<monitor> list)
-    {
-        store.InsertMonitorList(list);
-        stale = stale || list.Count > 0;
-    }
-
-    /// <summary>把一份搜尋結果接到現在：換了軟體或搜尋字就從頭掃，否則只掃上一次之後進來的；被拿掉的最舊那一段從結果前面拿掉</summary>
-    /// <param name="found">上一次的結果，就地接上</param>
-    /// <param name="key">哪一份：整台是 *，一個軟體是它的 Key</param>
-    /// <param name="query">搜尋字；空的是全部</param>
-    /// <param name="etw">Windows 當下送出的那一份（照收進來的先後）</param>
-    /// <param name="logs">事件檢視器的那一份</param>
-    /// <param name="mine">事件檢視器的哪幾筆算這一份</param>
-    /// <param name="text">一筆拿來比對搜尋字的那一段</param>
-    private static void Scan(Found found, string key, string query, List<BoxLine> etw, List<BoxLine> logs, Func<BoxLine, bool> mine, Func<BoxLine, string> text)
-    {
-        // 換了一份：從頭掃
-        if (found.Key != key || found.Query != query)
-        {
-            found.Key = key;
-            found.Query = query;
-            found.Last = 0;
-            found.Etw = [];
-            found.LogsFrom = null;
-        }
-
-        // Windows 當下送出的：沒有搜尋字就是整份；有搜尋字時拿掉已經被丟掉的那一段，只掃新進來的
-        if (query.Length == 0)
-        {
-            found.Etw = etw;
-        }
-        else
-        {
-            found.Etw.RemoveRange(0, Before(found.Etw, etw.Count > 0 ? etw[0].Seq : long.MaxValue));
-            var from = Before(etw, found.Last + 1);
-            found.Etw.AddRange(etw.GetRange(from, etw.Count - from).Where(one => text(one).Contains(query, StringComparison.OrdinalIgnoreCase)));
-            found.Last = etw.Count > 0 ? etw[^1].Seq : found.Last;
-        }
-
-        // 事件檢視器的：同一份只掃後面多出來的；整份換掉（第一次讀完過去的紀錄）就從頭
-        if (!ReferenceEquals(found.LogsFrom, logs) || found.LogCount > logs.Count)
-        {
-            found.LogsFrom = logs;
-            found.LogCount = 0;
-            found.Logs = [];
-        }
-
-        found.Logs.AddRange(logs.GetRange(found.LogCount, logs.Count - found.LogCount).Where(one => mine(one) && (query.Length == 0 || text(one).Contains(query, StringComparison.OrdinalIgnoreCase))));
-        found.LogCount = logs.Count;
-    }
-
-    /// <summary>黑色視窗要攤的字：兩份照時間接起來的最後幾筆；跟上一次是同一份就用上一次的字，不重組</summary>
-    /// <param name="shown">上一次攤的那一份與它的字</param>
-    /// <param name="found">這一次的搜尋結果</param>
-    /// <param name="line">一筆寫成的那一行</param>
-    private static string Text(ref (string Sign, string Text) shown, Found found, Func<BoxLine, string> line)
-    {
-        var sign = $"{found.Key}|{found.Query}|{found.Etw.Count}|{(found.Etw.Count > 0 ? found.Etw[^1].Seq : 0)}|{found.Logs.Count}";
-
-        shown = shown.Sign == sign ? shown : (sign, string.Join(Environment.NewLine, Merge(found, LineShown).Select(line)));
-
-        return shown.Text;
-    }
-
-    /// <summary>兩份照時間接起來，只拿最後幾筆（從尾巴往前挑，不整份排）</summary>
-    /// <param name="found">搜尋結果</param>
-    /// <param name="count">最多幾筆；全部是 int.MaxValue</param>
-    private static List<BoxLine> Merge(Found found, int count)
-    {
-        var picked = new List<BoxLine>();
-        var a = found.Etw;
-        var b = found.Logs;
-
-        for (int i = a.Count - 1, j = b.Count - 1; picked.Count < count && (i >= 0 || j >= 0);)
-        {
-            picked.Add(j < 0 || (i >= 0 && a[i].Time >= b[j].Time) ? a[i--] : b[j--]);
-        }
-
-        picked.Reverse();
-
-        return picked;
-    }
-
-    /// <summary>一份照收進來先後排的裡面，收進來的序號比 seq 小的有幾筆（前面那一段）</summary>
-    /// <param name="list">照序號由小到大的一份</param>
-    /// <param name="seq">那一個序號</param>
-    private static int Before(List<BoxLine> list, long seq)
-    {
-        var low = 0;
-        var high = list.Count;
-
-        while (low < high)
-        {
-            var middle = (low + high) / 2;
-
-            (low, high) = list[middle].Seq < seq ? (middle + 1, high) : (low, middle);
-        }
-
-        return low;
-    }
-
-    #endregion
-
     #region 對照
 
     /// <summary>平台登記在工作排程器的「以系統管理員啟動」工作名稱（和 HelixStudio Elevation.TaskName、安裝檔一致）</summary>
     private const string TaskName = "HelixStudio 以系統管理員啟動";
-
-    /// <summary>Windows 的優先順序類別值：即時、高、一般、低於一般</summary>
-    private const int Realtime = 256;
-
-    private const int High = 128;
-
-    private const int Normal = 32;
-
-    private const int BelowNormal = 16384;
-
-    /// <summary>工作管理員「設定優先順序」的六階，高到低（字照 Windows；vw_monitor 照同一套把值寫成字）</summary>
-    private static readonly string[] Levels = ["即時", "高", "在標準以上", "標準", "在標準以下", "低"];
-
-    /// <summary>六階的 Windows 優先順序類別值，高到低</summary>
-    private static readonly int[] Ranks = [256, 128, 32768, 32, 16384, 64];
-
-    /// <summary>對話框上選的字換成寫進 Windows 的值</summary>
-    private static readonly Dictionary<string, int> Values = Levels.Zip(Ranks).ToDictionary(one => one.First, one => one.Second);
 
     /// <summary>近 10 分鐘：量一次一點</summary>
     private const int TrendLength = 600;
@@ -1291,6 +1122,8 @@ public class MonitorLogic
     };
 
     /// <summary>量到的一個值寫成字：% 一位小數；MB 千分位；速率（位元組 / 秒）一律 MB/s、一位小數；一段時間「時 分」或「分 秒」；個數千分位</summary>
+    /// <param name="unit">%、MB、rate、span、count</param>
+    /// <param name="value">量到的值</param>
     private static string Shown(string unit, double value) => unit switch
     {
         "%" => value.ToString("0.0", CultureInfo.InvariantCulture) + "%",
@@ -1404,7 +1237,8 @@ public class MonitorLogic
         public long Seq { get; set; }
     }
 
-    /// <summary>黑盒子的一份搜尋結果：哪一份、搜什麼、掃到哪裡、掃到的每一筆</summary>
+    /// <summary>黑盒子的一份搜尋結果：哪一份、搜什麼、掃到哪裡、掃到的每一筆，與上一次攤出來的字</summary>
+    /// <remarks>黑盒子的紀錄是 Windows 當下送出的、事件檢視器裡的原文，只留在記憶體、不進資料庫；這一份接著上一次掃到的地方往下掃，不每次從頭。</remarks>
     public class Found
     {
         /// <summary>整台是 *，一個軟體是它的 Key</summary>
@@ -1426,6 +1260,200 @@ public class MonitorLogic
 
         /// <summary>事件檢視器的、符合的每一筆</summary>
         public List<BoxLine> Logs { get; set; } = [];
+
+        /// <summary>上一次攤出來的字與它是哪一份：沒有新的就用同一份，不重組</summary>
+        public string Sign { get; set; } = string.Empty;
+
+        public string Shown { get; set; } = string.Empty;
+
+        /// <summary>接到現在：換了軟體或搜尋字就從頭掃，否則只掃上一次之後進來的；被拿掉的最舊那一段從結果前面拿掉</summary>
+        /// <param name="key">哪一份：整台是 *，一個軟體是它的 Key</param>
+        /// <param name="query">搜尋字；空的是全部</param>
+        /// <param name="etw">Windows 當下送出的那一份（照收進來的先後）</param>
+        /// <param name="logs">事件檢視器的那一份</param>
+        /// <param name="mine">事件檢視器的哪幾筆算這一份</param>
+        /// <param name="text">一筆拿來比對搜尋字的那一段</param>
+        public void Scan(string key, string query, List<BoxLine> etw, List<BoxLine> logs, Func<BoxLine, bool> mine, Func<BoxLine, string> text)
+        {
+            // 換了一份：從頭掃
+            if (Key != key || Query != query)
+            {
+                Key = key;
+                Query = query;
+                Last = 0;
+                Etw = [];
+                LogsFrom = null;
+            }
+
+            // Windows 當下送出的：沒有搜尋字就是整份；有搜尋字時拿掉已經被丟掉的那一段，只掃新進來的
+            if (query.Length == 0)
+            {
+                Etw = etw;
+            }
+            else
+            {
+                Etw.RemoveRange(0, Before(Etw, etw.Count > 0 ? etw[0].Seq : long.MaxValue));
+                var from = Before(etw, Last + 1);
+                Etw.AddRange(etw.GetRange(from, etw.Count - from).Where(one => text(one).Contains(query, StringComparison.OrdinalIgnoreCase)));
+                Last = etw.Count > 0 ? etw[^1].Seq : Last;
+            }
+
+            // 事件檢視器的：同一份只掃後面多出來的；整份換掉（第一次讀完過去的紀錄）就從頭
+            if (!ReferenceEquals(LogsFrom, logs) || LogCount > logs.Count)
+            {
+                LogsFrom = logs;
+                LogCount = 0;
+                Logs = [];
+            }
+
+            Logs.AddRange(logs.GetRange(LogCount, logs.Count - LogCount).Where(one => mine(one) && (query.Length == 0 || text(one).Contains(query, StringComparison.OrdinalIgnoreCase))));
+            LogCount = logs.Count;
+        }
+
+        /// <summary>黑色視窗要攤的字：兩份照時間接起來的最後幾筆；跟上一次是同一份就用上一次的字，不重組</summary>
+        /// <param name="count">最多幾筆</param>
+        /// <param name="line">一筆寫成的那一行</param>
+        public string Text(int count, Func<BoxLine, string> line)
+        {
+            var sign = $"{Key}|{Query}|{Etw.Count}|{(Etw.Count > 0 ? Etw[^1].Seq : 0)}|{Logs.Count}";
+
+            (Sign, Shown) = Sign == sign ? (Sign, Shown) : (sign, string.Join(Environment.NewLine, Merge(count).Select(line)));
+
+            return Shown;
+        }
+
+        /// <summary>兩份照時間接起來，只拿最後幾筆（從尾巴往前挑，不整份排）</summary>
+        /// <param name="count">最多幾筆；全部是 int.MaxValue</param>
+        public List<BoxLine> Merge(int count)
+        {
+            var picked = new List<BoxLine>();
+
+            for (int i = Etw.Count - 1, j = Logs.Count - 1; picked.Count < count && (i >= 0 || j >= 0);)
+            {
+                picked.Add(j < 0 || (i >= 0 && Etw[i].Time >= Logs[j].Time) ? Etw[i--] : Logs[j--]);
+            }
+
+            picked.Reverse();
+
+            return picked;
+        }
+
+        /// <summary>一份照收進來先後排的裡面，收進來的序號比 seq 小的有幾筆（前面那一段）</summary>
+        /// <param name="list">照序號由小到大的一份</param>
+        /// <param name="seq">那一個序號</param>
+        public static int Before(List<BoxLine> list, long seq)
+        {
+            var low = 0;
+            var high = list.Count;
+
+            while (low < high)
+            {
+                var middle = (low + high) / 2;
+
+                (low, high) = list[middle].Seq < seq ? (middle + 1, high) : (low, middle);
+            }
+
+            return low;
+        }
+    }
+
+    /// <summary>交給 vw_monitor 的（set_config('monitor.ask', …)）：量到的每一個軟體、這台電腦的事實、開著的專注對話框上選的</summary>
+    public class AskItem
+    {
+        /// <summary>這一刻的每一個軟體（停止了的也在）</summary>
+        public List<AskProgram> programs { get; set; } = [];
+
+        /// <summary>HelixStudio 自己的 key</summary>
+        public string self { get; set; } = string.Empty;
+
+        /// <summary>Windows 的資料夾（裡面的程式不讓出）</summary>
+        public string windows { get; set; } = string.Empty;
+
+        /// <summary>這台只有 1 顆核心（不保留核心，即時照「高」套）</summary>
+        public bool single { get; set; }
+
+        /// <summary>開得了 CPU 使用率上限</summary>
+        public bool capper { get; set; }
+
+        /// <summary>有系統管理員權限</summary>
+        public bool admin { get; set; }
+
+        /// <summary>開著的專注對話框；沒開是 null</summary>
+        public AskDraft? draft { get; set; }
+    }
+
+    /// <summary>交給 vw_monitor 的一個軟體這一刻的樣子</summary>
+    public class AskProgram
+    {
+        /// <summary>路徑小寫；沒有路徑的是名稱小寫</summary>
+        public string key { get; set; } = string.Empty;
+
+        /// <summary>寫進 monitor.exe_path 的字；長度照資料表欄位的定義</summary>
+        [StringLength(32767)]
+        public string ident { get; set; } = string.Empty;
+
+        /// <summary>畫面上的名稱</summary>
+        public string name { get; set; } = string.Empty;
+
+        /// <summary>完整路徑；讀不到是空字串</summary>
+        [StringLength(32767)]
+        public string path { get; set; } = string.Empty;
+
+        /// <summary>Windows 說它沒有回應</summary>
+        public bool hung { get; set; }
+
+        public bool stopped { get; set; }
+
+        /// <summary>停止時的結束代碼；讀不到是 null</summary>
+        public int? exit_code { get; set; }
+
+        /// <summary>每一個程序現在的優先順序類別值</summary>
+        public List<int> priorities { get; set; } = [];
+
+        /// <summary>登入工作階段；0 是系統的服務</summary>
+        public int session { get; set; }
+
+        public bool critical { get; set; }
+    }
+
+    /// <summary>交給 vw_monitor 的專注對話框上選的</summary>
+    public class AskDraft
+    {
+        /// <summary>要專注的那一個軟體</summary>
+        public string key { get; set; } = string.Empty;
+
+        /// <summary>它的優先順序、其他軟體的優先順序（工作管理員的字）</summary>
+        [StringLength(5)]
+        public string up { get; set; } = string.Empty;
+
+        [StringLength(5)]
+        public string down { get; set; } = string.Empty;
+
+        /// <summary>排除項目：每一個軟體的 key，照勾的先後</summary>
+        public List<string> free { get; set; } = [];
+    }
+
+    /// <summary>Windows 不讓做的一件、ETW 拆不開的一種事：交給畫面記進日誌</summary>
+    public class FaultItem
+    {
+        /// <summary>寫在日誌上的動作（例：專注、取消專注）</summary>
+        [StringLength(50)]
+        public string action { get; set; } = string.Empty;
+
+        /// <summary>哪一支方法：型別.方法</summary>
+        public string method { get; set; } = string.Empty;
+
+        /// <summary>哪一個軟體（完整路徑）；整台的事是空字串</summary>
+        public string software { get; set; } = string.Empty;
+
+        /// <summary>做什麼、對哪一個程序（例：優先順序（程序 1234））</summary>
+        public string what { get; set; } = string.Empty;
+
+        /// <summary>Windows 說做不到的原文</summary>
+        public string reason { get; set; } = string.Empty;
+
+        /// <summary>出錯時的例外（原文與呼叫堆疊）；Windows 回原因的是 null</summary>
+        public Exception? error { get; set; }
     }
 
     /// <summary>畫面現在點的、看的、搜尋的、對話框上填的</summary>
@@ -1588,6 +1616,9 @@ public class MonitorLogic
 
         /// <summary>專注對話框；沒開是 null</summary>
         public DialogView? dialog { get; set; }
+
+        /// <summary>上一次攤之後 Windows 不讓做的、ETW 拆不開的：畫面一件記一筆日誌</summary>
+        public List<FaultItem> faults { get; set; } = [];
 
         /// <summary>右邊選中那一個；沒有軟體是 null</summary>
         public DetailView? detail { get; set; }
@@ -1931,7 +1962,8 @@ public class MonitorLogic
     /// <summary>做一件事的結果</summary>
     public class Answer
     {
-        /// <summary>success、error</summary>
+        /// <summary>success、error、warning、info</summary>
+        [StringLength(7)]
         public string kind { get; set; } = string.Empty;
 
         public string message { get; set; } = string.Empty;

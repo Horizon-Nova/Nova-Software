@@ -22,6 +22,7 @@ CREATE TABLE monitor.monitor (
     throttled      boolean,
     table_name     character varying(7),
     layout         text,
+    account_id     integer,
     created_at     timestamp with time zone NOT NULL DEFAULT now(),
     updated_at     timestamp with time zone NOT NULL DEFAULT now()
 );
@@ -70,9 +71,20 @@ COMMENT ON COLUMN monitor.monitor.table_name IS '[layout] 哪一張表：program
 
 COMMENT ON COLUMN monitor.monitor.layout IS '[layout] 共用表格交回來的版面，一段 JSON：欄的順序、顯示或隱藏、凍結、寬、凍結標題列、照哪一欄排；格式是共用表格定的，沒有上限';
 
+COMMENT ON COLUMN monitor.monitor.account_id IS '這一列屬於哪一個帳號（列級安全照它）；HelixStudio 是一台電腦一份，不分帳號，一律是空值：每一個連上的程式都看得到';
+
 COMMENT ON COLUMN monitor.monitor.created_at IS '這一列建立的時刻，也就是這件事發生的時刻';
 
-COMMENT ON COLUMN monitor.monitor.updated_at IS '這一列最後修改的時刻';
+COMMENT ON COLUMN monitor.monitor.updated_at IS '這一列最後修改的時刻（只新增不改寫，等於建立的時刻）';
+
+-- vw_monitor 照專注找它的排除項目、改動與結束，照路徑找同一個軟體的專注、改動與沒有回應，照改動找改回去的那一筆
+CREATE INDEX monitor_focus ON monitor.monitor (focus_id, type) WHERE focus_id IS NOT NULL;
+CREATE INDEX monitor_path ON monitor.monitor (lower(exe_path), type, id) WHERE exe_path IS NOT NULL;
+CREATE INDEX monitor_adjust ON monitor.monitor (adjust_id) WHERE adjust_id IS NOT NULL;
+
+-- 列級安全：空值的列誰都看得到；有帳號的列只有那個帳號看得到（程式每一次連上先 set_config('app.account_id', '', false)）
+ALTER TABLE monitor.monitor ENABLE ROW LEVEL SECURITY;
+CREATE POLICY see ON monitor.monitor USING (account_id IS NULL OR account_id = NULLIF(current_setting('app.account_id', true), '')::integer);
 
 -- 程式帳號（helix_app）讀寫這張表
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE monitor.monitor TO helix_app;

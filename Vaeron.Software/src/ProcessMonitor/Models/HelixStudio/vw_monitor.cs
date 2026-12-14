@@ -21,24 +21,28 @@ namespace Models.HelixStudio;
 [Keyless]
 public partial class vw_monitor
 {
-    /// <summary>focus＝現在專注的一個（可以同時好幾個）；last＝一個軟體最近那一次專注；exclude＝一次專注的一個排除項目；adjust＝一筆還沒改回去的改動；hang＝一個現在沒有回應的軟體；layout＝一張表現在的版面</summary>
+    /// <summary>focus＝現在專注的一次；last＝一個軟體最近那一次專注；exclude＝last 那一次的一個排除項目；adjust＝一筆還不用改回去的改動；undo＝一筆要改回去的改動；role＝一個這一刻要調的軟體；due＝一件要寫回去的事；hang＝一個沒有回應的軟體；program＝一個軟體的狀態；total＝整份一列；level＝優先順序的一階；lower＝對話框上其他軟體可以選的一階；layout＝一張表的版面</summary>
     [Column(TypeName = "character varying")]
     public string? type { get; set; }
 
-    /// <summary>[focus][last][exclude][adjust][hang][layout] monitor 那一列的流水號；寫 unfocus、restore 時照它指回去</summary>
+    /// <summary>[focus][last][exclude][adjust][undo][hang][layout] monitor 那一列的流水號；寫 unfocus、restore 時照它指回去</summary>
     public int? id { get; set; }
 
-    /// <summary>[focus][last][exclude][adjust][hang] 軟體的完整路徑</summary>
-    [StringLength(32767)]
+    /// <summary>[focus][last][exclude] 那一個軟體的路徑小寫（exclude 是專注的那一個）；[adjust][undo] 還在跑的那一個軟體的 key，沒在跑是空的；[role][due][hang][program] 量到的那一個軟體的 key；[level][lower] 那一階的字；[layout] 哪一張表</summary>
+    [Column(TypeName = "character varying")]
+    public string? row_key { get; set; }
+
+    /// <summary>[focus][last][exclude][adjust][undo][hang] 軟體的完整路徑；[role] 寫進 adjust 的那個字；[due] 開始沒有回應、恢復、停止的那一個軟體</summary>
+    [Column(TypeName = "character varying")]
     public string? exe_path { get; set; }
 
-    /// <summary>[exclude][adjust] 哪一次專注的：focus（或 last）那一列的 id</summary>
+    /// <summary>[exclude][adjust][undo] 哪一次專注的：focus 那一列的 id；[role] 記改動時指回的那一次專注（專注的那一個是它自己的，讓出的是先專注的那一次）；[due] 要結束的那一次專注</summary>
     public int? focus_id { get; set; }
 
     /// <summary>[focus][last] 其他軟體讓出 CPU、磁碟</summary>
     public bool? give_cpu { get; set; }
 
-    /// <summary>[focus][last] 其他軟體沒在用的記憶體還給系統</summary>
+    /// <summary>[focus][last] 其他軟體沒在用的記憶體還給系統；[total] 有一個專注勾了</summary>
     public bool? give_mem { get; set; }
 
     /// <summary>[focus][last] 其他軟體讓出網路（封鎖連線或上傳頻寬上限）</summary>
@@ -47,53 +51,152 @@ public partial class vw_monitor
     /// <summary>[focus][last] 專注的那一支調成的 Windows 優先順序類別值；空的照「高」</summary>
     public int? focus_priority { get; set; }
 
-    /// <summary>[focus][last] 其他軟體調成的 Windows 優先順序類別值；空的照「在標準以下」</summary>
+    /// <summary>[focus][last] 其他軟體調成的 Windows 優先順序類別值；空的照「在標準以下」；[total] 勾了 CPU、磁碟的專注裡最低的那一階，沒有是空的</summary>
     public int? give_priority { get; set; }
 
-    /// <summary>[focus][last] 專注的那一支的優先順序，照工作管理員的字（即時、高、在標準以上、標準、在標準以下）</summary>
+    /// <summary>[last] 專注的那一支的優先順序，照工作管理員的字</summary>
     [Column(TypeName = "character varying")]
     public string? focus_level { get; set; }
 
-    /// <summary>[focus][last] 其他軟體的優先順序，照工作管理員的字</summary>
+    /// <summary>[last] 其他軟體的優先順序，照工作管理員的字</summary>
     [Column(TypeName = "character varying")]
     public string? give_level { get; set; }
 
-    /// <summary>[focus][last] 其他軟體的 CPU 使用率上限 %；空的是不限制</summary>
+    /// <summary>[focus][last] 其他軟體的 CPU 使用率上限 %，空的是不限制；[total] 合起來最小的上限，0 是不限制</summary>
     public int? cpu_cap { get; set; }
 
-    /// <summary>[focus][last] 其他軟體的上傳頻寬上限 MB/s；空的是封鎖連線</summary>
+    /// <summary>[focus][last] 其他軟體的上傳頻寬上限 MB/s，空的是封鎖連線；[total] 合起來最小的上限，封鎖或沒有讓出網路是空的；[role] 要加的上傳頻寬上限</summary>
     public decimal? net_limit { get; set; }
 
-    /// <summary>[adjust] 改之前的 Windows 優先順序類別值</summary>
+    /// <summary>[last] 對話框上的 CPU 使用率上限；空字串是不限制</summary>
+    [Column(TypeName = "character varying")]
+    public string? cap_text { get; set; }
+
+    /// <summary>[last] 對話框上的上傳頻寬上限（整數不帶小數點）；封鎖連線時是預設的 10</summary>
+    [Column(TypeName = "character varying")]
+    public string? limit_text { get; set; }
+
+    /// <summary>[last] 對話框上其他軟體的網路：block 封鎖連線、limit 上傳頻寬上限</summary>
+    [Column(TypeName = "character varying")]
+    public string? net_mode { get; set; }
+
+    /// <summary>[adjust] 改之前的 Windows 優先順序類別值；[undo] 改回去的值，改之前沒記到的照「標準」；[role] 同一個軟體這一刻要改回去的那一筆改之前的值（記成這一次改之前的），沒有是空的</summary>
     public int? priority_from { get; set; }
 
-    /// <summary>[adjust] 改之後的 Windows 優先順序類別值；沒改優先順序是空的</summary>
+    /// <summary>[adjust][undo] 改之後的 Windows 優先順序類別值，沒改是空的；[role] 要調成的值，不調優先順序是空的</summary>
     public int? priority_to { get; set; }
 
-    /// <summary>[adjust] 改之前可以用哪幾顆核心；沒改是空的</summary>
+    /// <summary>[adjust][undo] 改之前可以用哪幾顆核心；沒改是空的</summary>
     public long? affinity_from { get; set; }
 
-    /// <summary>[adjust] 改之後可以用哪幾顆核心；沒改是空的</summary>
+    /// <summary>[adjust][undo] 改之後可以用哪幾顆核心；沒改是空的</summary>
     public long? affinity_to { get; set; }
 
-    /// <summary>[adjust] 放進了 CPU 使用率上限</summary>
+    /// <summary>[adjust][undo] 放進了 CPU 使用率上限；[role] 這一次要記它放進了上限（還沒記過）</summary>
     public bool? capped { get; set; }
 
-    /// <summary>[adjust] 替它加了不准連網路的防火牆規則</summary>
+    /// <summary>[adjust][undo] 替它加了不准連網路的防火牆規則；[role] 要替它加（還沒加過）；[total] 有一個專注是封鎖連線</summary>
     public bool? blocked { get; set; }
 
-    /// <summary>[adjust] 替它加了上傳頻寬上限的 QoS 原則</summary>
+    /// <summary>[adjust][undo] 替它加了上傳頻寬上限的 QoS 原則；[role] 要替它加（還沒加過）</summary>
     public bool? throttled { get; set; }
 
-    /// <summary>[adjust] 要改回去：專注的那一個自己的，是它那一次專注結束了；讓給專注的，是專注全部都沒了、它自己變成專注的、或專注把它排除了</summary>
-    public bool? undo { get; set; }
+    /// <summary>[undo] 這一刻正在調它（例：讓出的變成專注的）：優先順序與核心不改回去</summary>
+    public bool? set_now { get; set; }
+
+    /// <summary>[role] 它就是專注的那一個；否則是讓給專注的</summary>
+    public bool? main { get; set; }
+
+    /// <summary>[role] 保留 1 顆核心（專注的那一個、這台不只 1 顆核心）</summary>
+    public bool? spare { get; set; }
+
+    /// <summary>[role] 放進 CPU 使用率上限</summary>
+    public bool? cap_on { get; set; }
+
+    /// <summary>[role] 沒在用的記憶體還給系統</summary>
+    public bool? trim { get; set; }
+
+    /// <summary>[role] 已經有一筆還不用改回去的改動：不再記一整筆，只補記這一次新加的上限、防火牆規則、QoS 原則</summary>
+    public bool? held { get; set; }
+
+    /// <summary>[role] 調成哪一種（專注或讓出、優先順序、核心、上限、記憶體）：同一種已經調過的程序不再調</summary>
+    [Column(TypeName = "character varying")]
+    public string? role { get; set; }
+
+    /// <summary>[due] 要寫進 monitor 的 type：hang、recover、stop、unfocus</summary>
+    [Column(TypeName = "character varying")]
+    public string? write_type { get; set; }
 
     /// <summary>[hang] 從幾點開始沒有回應（HH:mm:ss，台北）：Windows 等 5 秒沒處理訊息才說它沒有回應，所以是說的那一刻往前 5 秒</summary>
     [Column(TypeName = "character varying")]
     public string? since_text { get; set; }
 
-    /// <summary>[hang] 現在一共幾支沒有回應</summary>
+    /// <summary>[hang] 現在一共幾支沒有回應、還在跑</summary>
     public int? hang_count { get; set; }
+
+    /// <summary>[hang] 名稱後面的字：沒有回應、等 N 支沒有回應</summary>
+    [Column(TypeName = "character varying")]
+    public string? tail { get; set; }
+
+    /// <summary>[hang][program] 正在專注它</summary>
+    public bool? focused { get; set; }
+
+    /// <summary>[program] 執行中、專注中、讓給 X、已停止（· 成功、· 失敗（結束代碼 N））</summary>
+    public string? state { get; set; }
+
+    /// <summary>[program] 狀態的顏色：平台的顏色名稱（Accent、Success、Danger）；空的是跟著那一列</summary>
+    [Column(TypeName = "character varying")]
+    public string? state_ink { get; set; }
+
+    /// <summary>[program] 狀態寫粗體：專注中</summary>
+    public bool? state_bold { get; set; }
+
+    /// <summary>[program] 右鍵選單第一項：專注…、取消專注</summary>
+    [Column(TypeName = "character varying")]
+    public string? focus_text { get; set; }
+
+    /// <summary>[program] 右邊專注那一行右邊的字：已停止、要系統管理員權限、專注時其他軟體讓出的、讓給 X；空的寫「—」</summary>
+    public string? focus_value { get; set; }
+
+    /// <summary>[program] 右邊狀態那一行「執行中」前面的字：專注中、讓給 X；執行中是空的</summary>
+    public string? state_extra { get; set; }
+
+    /// <summary>[program] 右邊狀態那一行的顏色：停止了照結束代碼、專注中 Accent、其他 TextMuted</summary>
+    [Column(TypeName = "character varying")]
+    public string? detail_ink { get; set; }
+
+    /// <summary>[program] 右邊狀態那一行寫粗體：已停止、專注中</summary>
+    public bool? detail_bold { get; set; }
+
+    /// <summary>[total] 專注中、還在跑的有幾個</summary>
+    public int? target_count { get; set; }
+
+    /// <summary>[total] 專注的名字：兩支以內寫名字，再多寫第一支加總數</summary>
+    public string? focus_name { get; set; }
+
+    /// <summary>[hang][total] 專注時其他軟體讓出的，照全部勾的合起來，最後一樣用「與」接（例：CPU、磁碟與記憶體）</summary>
+    [Column(TypeName = "character varying")]
+    public string? gives_text { get; set; }
+
+    /// <summary>[total] 對話框上要專注的那一個的名稱</summary>
+    public string? dialog_name { get; set; }
+
+    /// <summary>[total] 對話框上排除項目的名字：兩支以內寫名字，再多寫第一支加總數；沒有寫「沒有」</summary>
+    public string? free_text { get; set; }
+
+    /// <summary>[total] 對話框標題下那一句的最後：已經有別的專注時寫「；和 X 一起專注」，否則是空字串</summary>
+    public string? together { get; set; }
+
+    /// <summary>[total] 對話框上其他軟體的優先順序：不比專注的那一支低時落到它下一階</summary>
+    [Column(TypeName = "character varying")]
+    public string? down_level { get; set; }
+
+    /// <summary>[level][lower] 工作管理員「設定優先順序」上的字</summary>
+    [Column(TypeName = "character varying")]
+    public string? level { get; set; }
+
+    /// <summary>[level][lower] 那一階的 Windows 優先順序類別值</summary>
+    public int? priority { get; set; }
 
     /// <summary>[layout] 哪一張表：program、net</summary>
     [Column(TypeName = "character varying")]
@@ -102,6 +205,6 @@ public partial class vw_monitor
     /// <summary>[layout] 共用表格的版面（JSON），原樣交回表格</summary>
     public string? layout { get; set; }
 
-    /// <summary>[focus] 先專注的是 1；[exclude] 照加的先後；[hang] 卡最久的是 1</summary>
+    /// <summary>[focus] 先專注的是 1；[exclude][adjust][undo] 照記的先後；[role][program] 照交進來的先後；[due] 開始沒有回應、恢復或停止、專注結束依序；[hang] 卡最久的是 1；[level][lower] 高到低</summary>
     public long? sort { get; set; }
 }

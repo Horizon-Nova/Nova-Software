@@ -227,7 +227,7 @@ public partial class Board : UserControl, ITool, IData, IActions, IArchive
 
         try
         {
-            var answer = service!.LoadPathChanged(e.Item, e.Text);
+            var answer = service!.LoadPathChanged((e.Item as VncscpLogic.MachineRow)?.id ?? 0, $"{e.Text}");
 
             // 擋下了：格子留著打的字、框線轉紅，表格正上方寫原因；存了就換回存著的
             Model.path_edit_id = answer.path_id;
@@ -259,7 +259,7 @@ public partial class Board : UserControl, ITool, IData, IActions, IArchive
     /// <param name="e">哪一台、哪一欄</param>
     private void MachineLinked(object? sender, Table.Act e)
     {
-        new[] { e }.Where(one => one.Key == "browse").ToList().ForEach(one => Browse((one.Item as VncscpLogic.MachineRow)?.id ?? 0, null));
+        new[] { e }.Where(one => one.Key == "browse").ToList().ForEach(one => Browse((one.Item as VncscpLogic.MachineRow)?.id ?? 0, (one.Item as VncscpLogic.MachineRow)?.title ?? Model.browse.title, null));
         new[] { e }.Where(one => one.Key == "stop").ToList().ForEach(one => CancelRow(one.Item));
     }
 
@@ -594,7 +594,7 @@ public partial class Board : UserControl, ITool, IData, IActions, IArchive
         Model.lower = $"{((FrameworkElement)sender).Tag}";
         DataContext = service!.LoadBoard(Model);
 
-        new[] { Model }.Where(one => one.lower == "browse" && !one.browse.on).ToList().ForEach(_ => Browse(0, null));
+        new[] { Model }.Where(one => one.lower == "browse" && !one.browse.on).ToList().ForEach(_ => Browse(0, Model.browse.title, null));
     }
 
     /// <summary>點最近送出與測試的一筆：右邊換成那一筆</summary>
@@ -607,7 +607,7 @@ public partial class Board : UserControl, ITool, IData, IActions, IArchive
         DataContext = service!.LoadBoard(Model);
     }
 
-    /// <summary>複製右邊那一筆的全部資訊（vw_vncscp 寫好的那一段），按鈕換成已複製</summary>
+    /// <summary>複製右邊那一筆的全部資訊（vw_vncscp 寫好的那一段），按鈕換成已複製；剪貼簿被別的程式佔著放不進去，按鈕不換、記進日誌</summary>
     /// <param name="sender">複製</param>
     /// <param name="e">點一下</param>
     private void CopyPick(object sender, RoutedEventArgs e)
@@ -618,9 +618,10 @@ public partial class Board : UserControl, ITool, IData, IActions, IArchive
         {
             Clipboard.SetText(Model.pick.copy_text);
         }
-        catch (System.Runtime.InteropServices.ExternalException)
+        catch (System.Runtime.InteropServices.ExternalException error)
         {
             copied = false;
+            Actions.Start("複製最近送出與測試的一筆", "Clipboard.SetText", ("機台", Model.pick.machine_text), ("時間", Model.pick.at_text)).Fail(error);
         }
 
         Model.pick_id = Model.pick.id;
@@ -632,32 +633,33 @@ public partial class Board : UserControl, ITool, IData, IActions, IArchive
     /// <param name="sender">那個連結（DataContext 是那一條原因）</param>
     /// <param name="e">點一下</param>
     private void LookFolder(object sender, RoutedEventArgs e) =>
-        new[] { ((FrameworkElement)sender).DataContext }.OfType<VncscpLogic.CauseRow>().ToList().ForEach(one => Browse(one.look_machine, one.look_path));
+        new[] { ((FrameworkElement)sender).DataContext }.OfType<VncscpLogic.CauseRow>().ToList().ForEach(one => Browse(one.look_machine, one.look_title, one.look_path));
 
     /// <summary>位置的一段：到那一層</summary>
     /// <param name="sender">那一段（Tag 是到哪裡）</param>
     /// <param name="e">點一下</param>
     private void CrumbGo(object sender, RoutedEventArgs e) =>
-        Browse(0, $"{((FrameworkElement)sender).Tag}");
+        Browse(0, Model.browse.title, $"{((FrameworkElement)sender).Tag}");
 
     /// <summary>清單上的資料夾、磁碟：進去</summary>
     /// <param name="sender">清單</param>
     /// <param name="e">哪一項</param>
     private void EntryGo(object? sender, Table.Act e) =>
-        new[] { e.Item }.OfType<VncscpLogic.EntryRow>().Where(one => one.go is not null).ToList().ForEach(one => Browse(0, one.go));
+        new[] { e.Item }.OfType<VncscpLogic.EntryRow>().Where(one => one.go is not null).ToList().ForEach(one => Browse(0, Model.browse.title, one.go));
 
     /// <summary>重新整理、重試：同一個資料夾再讀一次（連不上的重新連）</summary>
     /// <param name="sender">重新整理或重試</param>
     /// <param name="e">點一下</param>
     private void BrowseReload(object sender, RoutedEventArgs e) =>
-        Browse(0, Model.browse.here);
+        Browse(0, Model.browse.title, Model.browse.here);
 
     /// <summary>看一台機台上的一個資料夾：下面換到機台上的資料夾，連線、讀取時都再要一次主畫面；讀到了、讀不到都記進日誌</summary>
     /// <param name="id">那一台；0 是正在看的那一台</param>
+    /// <param name="title">那一台怎麼認（記進日誌用）</param>
     /// <param name="dir">那一個資料夾；null 是從那一台現在的遠端路徑開始</param>
-    private async void Browse(int id, string? dir)
+    private async void Browse(int id, string title, string? dir)
     {
-        var act = Actions.Start("瀏覽機台上的資料夾", "VncscpLogic.Browse", ("機台", id > 0 ? Model.machines.Where(one => one.id == id).Select(one => one.title).FirstOrDefault() ?? $"{id}" : Model.browse.title), ("資料夾", dir ?? "（那一台的遠端路徑）"));
+        var act = Actions.Start("瀏覽機台上的資料夾", "VncscpLogic.Browse", ("機台", title), ("資料夾", dir ?? "（那一台的遠端路徑）"));
 
         try
         {
@@ -863,7 +865,7 @@ public partial class Board : UserControl, ITool, IData, IActions, IArchive
 
         try
         {
-            var answer = service!.LoadCancelled(row);
+            var answer = service!.LoadCancelled((row as VncscpLogic.MachineRow)?.id ?? -1);
 
             new[] { answer }.Where(one => one.kind == "success").ToList().ForEach(_ => act.Done());
             new[] { answer }.Where(one => one.kind != "success").ToList().ForEach(one => act.Fail(one.message));

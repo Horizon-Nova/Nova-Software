@@ -1047,6 +1047,12 @@ internal static class Native
 
         private readonly Action<TraceFact> line;
 
+        /// <summary>拆不開的那一件交出去：例外與是哪一種事（提供者、事件編號、版本）</summary>
+        private readonly Action<Exception, string> broken;
+
+        /// <summary>已經交出去過的那幾種：同一種只交第一次（一秒上千件，每一件都交會把日誌淹掉）；只有 ProcessTrace 那一條執行緒碰</summary>
+        private readonly HashSet<(Guid Provider, ushort Id, byte Version)> reported = [];
+
         /// <summary>ETW 叫回來的那一支；留著參考，不然被回收</summary>
         private readonly EventRecordCallback callback;
 
@@ -1071,9 +1077,11 @@ internal static class Native
 
         /// <summary>開即時工作階段、打開四個提供者、在自己的執行緒開始收</summary>
         /// <param name="line">收到一件事</param>
-        public Trace(Action<TraceFact> line)
+        /// <param name="broken">一種事第一次拆不開：例外與是哪一種事</param>
+        public Trace(Action<TraceFact> line, Action<Exception, string> broken)
         {
             this.line = line;
+            this.broken = broken;
             callback = Guarded;
 
             // EVENT_TRACE_PROPERTIES：即時模式、每秒交一次、64 KB 的緩衝 64～256 個（一秒上千件也不掉）
@@ -1152,7 +1160,7 @@ internal static class Native
             _ = trace != 0 && CloseTrace(trace) == 0;
         }
 
-        /// <summary>ETW 從 Windows 那一邊叫回來：例外不能跑回 Windows（整個平台會掉），拆不開的那一件就不成一行</summary>
+        /// <summary>ETW 從 Windows 那一邊叫回來：例外不能跑回 Windows（整個平台會掉），拆不開的那一件不成一行；同一種第一次拆不開時把例外交出去記進日誌</summary>
         private void Guarded(IntPtr record)
         {
             try
@@ -1161,7 +1169,12 @@ internal static class Native
             }
             catch (Exception fault) when (fault is ArgumentException or OverflowException or FormatException or IndexOutOfRangeException or AccessViolationException)
             {
-                // 這一件拆不開：不成一行
+                // 這一件拆不開：照 EVENT_RECORD 的 ProviderId（24）、EventDescriptor.Id（40）、Version（42）認是哪一種，第一次就交出去
+                var kind = (Marshal.PtrToStructure<Guid>(record + 24), (ushort)Marshal.ReadInt16(record, 40), Marshal.ReadByte(record, 42));
+                if (reported.Add(kind))
+                {
+                    broken(fault, $"提供者 {kind.Item1} 事件 {kind.Item2} 版本 {kind.Item3}");
+                }
             }
         }
 

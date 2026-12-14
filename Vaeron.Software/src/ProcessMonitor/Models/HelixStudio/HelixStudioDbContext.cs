@@ -37,7 +37,12 @@ public partial class HelixStudioDbContext : DbContext
 
             entity.ToTable("monitor", "monitor", tb => tb.HasComment("軟體監控：在這台發生過的事，一件一列（focus、exclude、adjust、unfocus、restore、hang、recover、stop、layout）；每秒量到的值與黑盒子的紀錄不存"));
 
+            entity.HasIndex(e => e.adjust_id, "monitor_adjust").HasFilter("(adjust_id IS NOT NULL)");
+
+            entity.HasIndex(e => new { e.focus_id, e.type }, "monitor_focus").HasFilter("(focus_id IS NOT NULL)");
+
             entity.Property(e => e.id).HasComment("流水號");
+            entity.Property(e => e.account_id).HasComment("這一列屬於哪一個帳號（列級安全照它）；HelixStudio 是一台電腦一份，不分帳號，一律是空值：每一個連上的程式都看得到");
             entity.Property(e => e.adjust_id).HasComment("[restore] 改回去的是哪一筆：adjust 那一列的 id");
             entity.Property(e => e.affinity_from).HasComment("[adjust] 專注的那一支改之前可以用哪幾顆核心（位元遮罩）；沒改是空的");
             entity.Property(e => e.affinity_to).HasComment("[adjust] 專注的那一支改之後可以用哪幾顆核心：全部核心少 1 顆（保留 1 顆給滑鼠、鍵盤和 HelixStudio）；沒改是空的");
@@ -63,39 +68,71 @@ public partial class HelixStudioDbContext : DbContext
             entity.Property(e => e.type).HasComment("focus＝開始專注一個軟體（連同詳細裡調的）；exclude＝那一次專注的一個排除項目；adjust＝因為專注改了一個軟體（專注的那一個調高，其他讓出）；unfocus＝那一次專注結束（按掉開關、重新專注它、專注的那一個停止）；restore＝把一筆 adjust 改回去；hang＝Windows 說它沒有回應；recover＝它恢復回應；stop＝沒有回應中的它停止了；layout＝使用者調了一張表的欄");
             entity.Property(e => e.updated_at)
                 .HasDefaultValueSql("now()")
-                .HasComment("這一列最後修改的時刻");
+                .HasComment("這一列最後修改的時刻（只新增不改寫，等於建立的時刻）");
         });
 
         modelBuilder.Entity<vw_monitor>(entity =>
         {
-            entity.ToView("vw_monitor", "monitor");
+            entity
+                .ToView("vw_monitor", "monitor")
+                .HasAnnotation("Npgsql:StorageParameter:security_invoker", "true");
 
-            entity.Property(e => e.affinity_from).HasComment("[adjust] 改之前可以用哪幾顆核心；沒改是空的");
-            entity.Property(e => e.affinity_to).HasComment("[adjust] 改之後可以用哪幾顆核心；沒改是空的");
-            entity.Property(e => e.blocked).HasComment("[adjust] 替它加了不准連網路的防火牆規則");
-            entity.Property(e => e.capped).HasComment("[adjust] 放進了 CPU 使用率上限");
-            entity.Property(e => e.cpu_cap).HasComment("[focus][last] 其他軟體的 CPU 使用率上限 %；空的是不限制");
-            entity.Property(e => e.exe_path).HasComment("[focus][last][exclude][adjust][hang] 軟體的完整路徑");
-            entity.Property(e => e.focus_id).HasComment("[exclude][adjust] 哪一次專注的：focus（或 last）那一列的 id");
-            entity.Property(e => e.focus_level).HasComment("[focus][last] 專注的那一支的優先順序，照工作管理員的字（即時、高、在標準以上、標準、在標準以下）");
+            entity.Property(e => e.affinity_from).HasComment("[adjust][undo] 改之前可以用哪幾顆核心；沒改是空的");
+            entity.Property(e => e.affinity_to).HasComment("[adjust][undo] 改之後可以用哪幾顆核心；沒改是空的");
+            entity.Property(e => e.blocked).HasComment("[adjust][undo] 替它加了不准連網路的防火牆規則；[role] 要替它加（還沒加過）；[total] 有一個專注是封鎖連線");
+            entity.Property(e => e.cap_on).HasComment("[role] 放進 CPU 使用率上限");
+            entity.Property(e => e.cap_text).HasComment("[last] 對話框上的 CPU 使用率上限；空字串是不限制");
+            entity.Property(e => e.capped).HasComment("[adjust][undo] 放進了 CPU 使用率上限；[role] 這一次要記它放進了上限（還沒記過）");
+            entity.Property(e => e.cpu_cap).HasComment("[focus][last] 其他軟體的 CPU 使用率上限 %，空的是不限制；[total] 合起來最小的上限，0 是不限制");
+            entity.Property(e => e.detail_bold).HasComment("[program] 右邊狀態那一行寫粗體：已停止、專注中");
+            entity.Property(e => e.detail_ink).HasComment("[program] 右邊狀態那一行的顏色：停止了照結束代碼、專注中 Accent、其他 TextMuted");
+            entity.Property(e => e.dialog_name).HasComment("[total] 對話框上要專注的那一個的名稱");
+            entity.Property(e => e.down_level).HasComment("[total] 對話框上其他軟體的優先順序：不比專注的那一支低時落到它下一階");
+            entity.Property(e => e.exe_path).HasComment("[focus][last][exclude][adjust][undo][hang] 軟體的完整路徑；[role] 寫進 adjust 的那個字；[due] 開始沒有回應、恢復、停止的那一個軟體");
+            entity.Property(e => e.focus_id).HasComment("[exclude][adjust][undo] 哪一次專注的：focus 那一列的 id；[role] 記改動時指回的那一次專注（專注的那一個是它自己的，讓出的是先專注的那一次）；[due] 要結束的那一次專注");
+            entity.Property(e => e.focus_level).HasComment("[last] 專注的那一支的優先順序，照工作管理員的字");
+            entity.Property(e => e.focus_name).HasComment("[total] 專注的名字：兩支以內寫名字，再多寫第一支加總數");
             entity.Property(e => e.focus_priority).HasComment("[focus][last] 專注的那一支調成的 Windows 優先順序類別值；空的照「高」");
+            entity.Property(e => e.focus_text).HasComment("[program] 右鍵選單第一項：專注…、取消專注");
+            entity.Property(e => e.focus_value).HasComment("[program] 右邊專注那一行右邊的字：已停止、要系統管理員權限、專注時其他軟體讓出的、讓給 X；空的寫「—」");
+            entity.Property(e => e.focused).HasComment("[hang][program] 正在專注它");
+            entity.Property(e => e.free_text).HasComment("[total] 對話框上排除項目的名字：兩支以內寫名字，再多寫第一支加總數；沒有寫「沒有」");
             entity.Property(e => e.give_cpu).HasComment("[focus][last] 其他軟體讓出 CPU、磁碟");
-            entity.Property(e => e.give_level).HasComment("[focus][last] 其他軟體的優先順序，照工作管理員的字");
-            entity.Property(e => e.give_mem).HasComment("[focus][last] 其他軟體沒在用的記憶體還給系統");
+            entity.Property(e => e.give_level).HasComment("[last] 其他軟體的優先順序，照工作管理員的字");
+            entity.Property(e => e.give_mem).HasComment("[focus][last] 其他軟體沒在用的記憶體還給系統；[total] 有一個專注勾了");
             entity.Property(e => e.give_net).HasComment("[focus][last] 其他軟體讓出網路（封鎖連線或上傳頻寬上限）");
-            entity.Property(e => e.give_priority).HasComment("[focus][last] 其他軟體調成的 Windows 優先順序類別值；空的照「在標準以下」");
-            entity.Property(e => e.hang_count).HasComment("[hang] 現在一共幾支沒有回應");
-            entity.Property(e => e.id).HasComment("[focus][last][exclude][adjust][hang][layout] monitor 那一列的流水號；寫 unfocus、restore 時照它指回去");
+            entity.Property(e => e.give_priority).HasComment("[focus][last] 其他軟體調成的 Windows 優先順序類別值；空的照「在標準以下」；[total] 勾了 CPU、磁碟的專注裡最低的那一階，沒有是空的");
+            entity.Property(e => e.gives_text).HasComment("[hang][total] 專注時其他軟體讓出的，照全部勾的合起來，最後一樣用「與」接（例：CPU、磁碟與記憶體）");
+            entity.Property(e => e.hang_count).HasComment("[hang] 現在一共幾支沒有回應、還在跑");
+            entity.Property(e => e.held).HasComment("[role] 已經有一筆還不用改回去的改動：不再記一整筆，只補記這一次新加的上限、防火牆規則、QoS 原則");
+            entity.Property(e => e.id).HasComment("[focus][last][exclude][adjust][undo][hang][layout] monitor 那一列的流水號；寫 unfocus、restore 時照它指回去");
             entity.Property(e => e.layout).HasComment("[layout] 共用表格的版面（JSON），原樣交回表格");
-            entity.Property(e => e.net_limit).HasComment("[focus][last] 其他軟體的上傳頻寬上限 MB/s；空的是封鎖連線");
-            entity.Property(e => e.priority_from).HasComment("[adjust] 改之前的 Windows 優先順序類別值");
-            entity.Property(e => e.priority_to).HasComment("[adjust] 改之後的 Windows 優先順序類別值；沒改優先順序是空的");
+            entity.Property(e => e.level).HasComment("[level][lower] 工作管理員「設定優先順序」上的字");
+            entity.Property(e => e.limit_text).HasComment("[last] 對話框上的上傳頻寬上限（整數不帶小數點）；封鎖連線時是預設的 10");
+            entity.Property(e => e.main).HasComment("[role] 它就是專注的那一個；否則是讓給專注的");
+            entity.Property(e => e.net_limit).HasComment("[focus][last] 其他軟體的上傳頻寬上限 MB/s，空的是封鎖連線；[total] 合起來最小的上限，封鎖或沒有讓出網路是空的；[role] 要加的上傳頻寬上限");
+            entity.Property(e => e.net_mode).HasComment("[last] 對話框上其他軟體的網路：block 封鎖連線、limit 上傳頻寬上限");
+            entity.Property(e => e.priority).HasComment("[level][lower] 那一階的 Windows 優先順序類別值");
+            entity.Property(e => e.priority_from).HasComment("[adjust] 改之前的 Windows 優先順序類別值；[undo] 改回去的值，改之前沒記到的照「標準」；[role] 同一個軟體這一刻要改回去的那一筆改之前的值（記成這一次改之前的），沒有是空的");
+            entity.Property(e => e.priority_to).HasComment("[adjust][undo] 改之後的 Windows 優先順序類別值，沒改是空的；[role] 要調成的值，不調優先順序是空的");
+            entity.Property(e => e.role).HasComment("[role] 調成哪一種（專注或讓出、優先順序、核心、上限、記憶體）：同一種已經調過的程序不再調");
+            entity.Property(e => e.row_key).HasComment("[focus][last][exclude] 那一個軟體的路徑小寫（exclude 是專注的那一個）；[adjust][undo] 還在跑的那一個軟體的 key，沒在跑是空的；[role][due][hang][program] 量到的那一個軟體的 key；[level][lower] 那一階的字；[layout] 哪一張表");
+            entity.Property(e => e.set_now).HasComment("[undo] 這一刻正在調它（例：讓出的變成專注的）：優先順序與核心不改回去");
             entity.Property(e => e.since_text).HasComment("[hang] 從幾點開始沒有回應（HH:mm:ss，台北）：Windows 等 5 秒沒處理訊息才說它沒有回應，所以是說的那一刻往前 5 秒");
-            entity.Property(e => e.sort).HasComment("[focus] 先專注的是 1；[exclude] 照加的先後；[hang] 卡最久的是 1");
+            entity.Property(e => e.sort).HasComment("[focus] 先專注的是 1；[exclude][adjust][undo] 照記的先後；[role][program] 照交進來的先後；[due] 開始沒有回應、恢復或停止、專注結束依序；[hang] 卡最久的是 1；[level][lower] 高到低");
+            entity.Property(e => e.spare).HasComment("[role] 保留 1 顆核心（專注的那一個、這台不只 1 顆核心）");
+            entity.Property(e => e.state).HasComment("[program] 執行中、專注中、讓給 X、已停止（· 成功、· 失敗（結束代碼 N））");
+            entity.Property(e => e.state_bold).HasComment("[program] 狀態寫粗體：專注中");
+            entity.Property(e => e.state_extra).HasComment("[program] 右邊狀態那一行「執行中」前面的字：專注中、讓給 X；執行中是空的");
+            entity.Property(e => e.state_ink).HasComment("[program] 狀態的顏色：平台的顏色名稱（Accent、Success、Danger）；空的是跟著那一列");
             entity.Property(e => e.table_name).HasComment("[layout] 哪一張表：program、net");
-            entity.Property(e => e.throttled).HasComment("[adjust] 替它加了上傳頻寬上限的 QoS 原則");
-            entity.Property(e => e.type).HasComment("focus＝現在專注的一個（可以同時好幾個）；last＝一個軟體最近那一次專注；exclude＝一次專注的一個排除項目；adjust＝一筆還沒改回去的改動；hang＝一個現在沒有回應的軟體；layout＝一張表現在的版面");
-            entity.Property(e => e.undo).HasComment("[adjust] 要改回去：專注的那一個自己的，是它那一次專注結束了；讓給專注的，是專注全部都沒了、它自己變成專注的、或專注把它排除了");
+            entity.Property(e => e.tail).HasComment("[hang] 名稱後面的字：沒有回應、等 N 支沒有回應");
+            entity.Property(e => e.target_count).HasComment("[total] 專注中、還在跑的有幾個");
+            entity.Property(e => e.throttled).HasComment("[adjust][undo] 替它加了上傳頻寬上限的 QoS 原則；[role] 要替它加（還沒加過）");
+            entity.Property(e => e.together).HasComment("[total] 對話框標題下那一句的最後：已經有別的專注時寫「；和 X 一起專注」，否則是空字串");
+            entity.Property(e => e.trim).HasComment("[role] 沒在用的記憶體還給系統");
+            entity.Property(e => e.type).HasComment("focus＝現在專注的一次；last＝一個軟體最近那一次專注；exclude＝last 那一次的一個排除項目；adjust＝一筆還不用改回去的改動；undo＝一筆要改回去的改動；role＝一個這一刻要調的軟體；due＝一件要寫回去的事；hang＝一個沒有回應的軟體；program＝一個軟體的狀態；total＝整份一列；level＝優先順序的一階；lower＝對話框上其他軟體可以選的一階；layout＝一張表的版面");
+            entity.Property(e => e.write_type).HasComment("[due] 要寫進 monitor 的 type：hang、recover、stop、unfocus");
         });
 
         OnModelCreatingPartial(modelBuilder);

@@ -7,7 +7,7 @@ namespace ProcessMonitor.Service;
 /// <remarks>只傳資料：不決定要查什麼、算什麼、寫什麼、叫 Windows 做什麼，那些在 Logic；不碰資料庫也不碰畫面。</remarks>
 public class MonitorService(string connection, Action changed)
 {
-    /// <summary>開始監控：讀發生過的事、開 ETW、讀事件檢視器、背景驗簽章；Windows 通知有事發生時叫 changed</summary>
+    /// <summary>開始監控：開 ETW、讀事件檢視器、背景驗簽章；Windows 通知有事發生時叫 changed</summary>
     private readonly MonitorLogic logic = new(new MonitorStore(connection), changed);
 
     #region 監控台

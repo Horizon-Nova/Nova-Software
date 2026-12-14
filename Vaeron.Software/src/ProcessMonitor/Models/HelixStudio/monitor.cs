@@ -90,9 +90,12 @@ public partial class monitor
     /// <summary>[layout] 共用表格交回來的版面，一段 JSON：欄的順序、顯示或隱藏、凍結、寬、凍結標題列、照哪一欄排；格式是共用表格定的，沒有上限</summary>
     public string? layout { get; set; }
 
+    /// <summary>這一列屬於哪一個帳號（列級安全照它）；HelixStudio 是一台電腦一份，不分帳號，一律是空值：每一個連上的程式都看得到</summary>
+    public int? account_id { get; set; }
+
     /// <summary>這一列建立的時刻，也就是這件事發生的時刻</summary>
     public DateTime created_at { get; set; }
 
-    /// <summary>這一列最後修改的時刻</summary>
+    /// <summary>這一列最後修改的時刻（只新增不改寫，等於建立的時刻）</summary>
     public DateTime updated_at { get; set; }
 }

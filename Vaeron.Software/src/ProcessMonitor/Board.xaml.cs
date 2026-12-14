@@ -115,6 +115,20 @@ public partial class Board : UserControl, IData, IShow, IActions, ILogs
             return service.LoadBoard(ask);
         });
 
+        // Windows 不讓做的、ETW 拆不開的：一件記一筆日誌（Windows 的原文，或例外的原文與呼叫堆疊）
+        foreach (var fault in next.faults)
+        {
+            var failed = Actions.Start(fault.action, fault.method, ("軟體", fault.software), ("做什麼", fault.what));
+            if (fault.error is null)
+            {
+                failed.Fail(fault.reason);
+            }
+            else
+            {
+                failed.Fail(fault.error);
+            }
+        }
+
         // 後面又要過一次：等那一次回來再換；正按住結束時不換（按鈕換掉就斷了）
         if (stamp != version || Mouse.Captured is HoldButton { Progress: > 0 })
         {

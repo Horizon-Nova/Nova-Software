@@ -21,20 +21,20 @@ namespace Models.HelixStudio;
 [Keyless]
 public partial class vw_inspec
 {
-    /// <summary>setting、field、program、run、pending、open、prompt、total、keep（見 view 的說明）</summary>
+    /// <summary>state、setting、field、row、program、recent、run、result、prompt、pending、open、match、block、find、deed、keep（見 view 的說明）</summary>
     [StringLength(7)]
     public string? type { get; set; }
 
-    /// <summary>[setting][program][prompt] inspec 那一列的流水號；[field] 這個欄位的編號（它第一次寫下的那一列）；[run][open] 按下執行那一列，InSpec 自己寫入是寫入那一列；[pending] 寫入那一列；[total] 0；[keep] 先留在資料庫的那一列</summary>
+    /// <summary>[setting][program][prompt] inspec 那一列的流水號；[field] 這個欄位的編號（它第一次寫下的那一列）；[row] 那一列的欄位編號，還沒存過是 0；[recent][run][result] 按下執行那一列，InSpec 自己寫入是寫入那一列；[pending] 寫入那一列；[open] 按下執行那一列；[keep] 先留在資料庫的那一列；[state][match][block][find][deed] 0</summary>
     public int? id { get; set; }
 
-    /// <summary>[run][pending][open] 哪一次執行，InSpec 自己寫入是空的；[prompt] 哪一次執行</summary>
-    public int? ref_id { get; set; }
-
-    /// <summary>同一種列裡的先後：[field] 第幾欄；[program][run] 新的在前；[pending][open][prompt][keep] 先發生的在前</summary>
+    /// <summary>同一種列裡的先後（Store 照它排，一樣的照 id）：[field] 第幾欄；[row] 畫面上第幾列；[program] 第幾支（0 起算，新的在前）；[recent] 新的在前；[pending][open][prompt][keep] 先發生的在前；[block][deed] 照寫的先後</summary>
     public decimal? ord { get; set; }
 
-    /// <summary>[setting] 哪一項（見 inspec.setting_key）</summary>
+    /// <summary>[prompt] 哪一次執行；[pending] 哪一次執行，InSpec 自己寫入是空的</summary>
+    public int? ref_id { get; set; }
+
+    /// <summary>[setting] 哪一項（見 inspec.setting_key）；[find] 設定代碼（欄位結構是 fields）或群組代碼（paths、barcode、fields）</summary>
     [StringLength(12)]
     public string? setting_key { get; set; }
 
@@ -44,28 +44,24 @@ public partial class vw_inspec
     /// <summary>[setting] 數字類的值：interval 條碼解析間隔（毫秒）、leftWidth 量測頁左欄寬 px</summary>
     public decimal? number { get; set; }
 
-    /// <summary>[setting] 路徑類的值，清掉是空的；[program] 量測程式完整路徑；[run] 執行的 .iwp 原檔，InSpec 自己寫入是空的</summary>
+    /// <summary>[setting] 路徑類的值，清掉是空的；[program] 量測程式完整路徑；[field] 最近執行裡這一欄取值的路徑：從 values 往下走第幾步 next，最後取 value</summary>
     [StringLength(32767)]
     public string? path { get; set; }
 
-    /// <summary>[setting] 文字類的值：recentLayout 最近執行那張表的版面</summary>
+    /// <summary>[setting] 文字類的值：recentLayout 最近執行那張表的版面；[field] 這一次的值（照條碼填的，或畫面上打的）；[match] 對到的欄位按下執行時的值，沒對到是空字串</summary>
     public string? value { get; set; }
 
     /// <summary>[setting] 已儲存 HH24:MI（最後一次改這一項的時刻）</summary>
     [StringLength(16)]
     public string? saved_text { get; set; }
 
-    /// <summary>[field] 欄位名稱；[prompt] 提示相同（不分大小寫）的那一個欄位的名稱，沒有就是提示文字</summary>
+    /// <summary>[field] 欄位名稱；[prompt] 提示相同（不分大小寫）的那一個欄位的名稱，沒有就是提示文字；[match] 對到的欄位名稱，沒對到是空字串</summary>
     [StringLength(50)]
     public string? name { get; set; }
 
-    /// <summary>[field] 對應的 InSpec 提示文字；[prompt] InSpec 問的提示文字</summary>
+    /// <summary>[field] 對應的 InSpec 提示文字</summary>
     [StringLength(255)]
     public string? prompt { get; set; }
-
-    /// <summary>[field] 提示文字轉大寫，跟 InSpec 問的比對（不分大小寫）</summary>
-    [StringLength(255)]
-    public string? prompt_key { get; set; }
 
     /// <summary>[field] fill＝直接填；confirm＝先確認再填</summary>
     [StringLength(7)]
@@ -74,123 +70,117 @@ public partial class vw_inspec
     /// <summary>[field] 量測頁上可否改</summary>
     public bool? editable { get; set; }
 
-    /// <summary>[field] 存著的先後；上移下移就是跟旁邊那一欄換這個值</summary>
-    public int? sort { get; set; }
-
     /// <summary>[field] 第幾欄，從 1 起算，也是條碼的第幾段；第 1 欄是料號（找量測程式、整理大小寫），第 1～3 欄是料號、批號、壓合（組歸檔路徑）</summary>
     public int? position { get; set; }
 
-    /// <summary>[field] 上面那一欄的編號；第一欄是空的</summary>
+    /// <summary>[field][row] 上面那一欄的編號；第一欄、還沒存過的新的一列是空的（不能上移）</summary>
     public int? up_id { get; set; }
 
-    /// <summary>[field] 下面那一欄的編號；最後一欄是空的</summary>
+    /// <summary>[field][row] 下面那一欄的編號；最後一欄、還沒存過的新的一列是空的（不能下移）</summary>
     public int? down_id { get; set; }
 
-    /// <summary>[field] 新增的欄位排在最後要存的先後</summary>
-    public int? next_sort { get; set; }
+    /// <summary>[field] 最近執行裡這一欄的代碼 field{欄位編號}，存版面用（改了名稱版面還對得上）</summary>
+    [StringLength(16)]
+    public string? key { get; set; }
 
-    /// <summary>[field] 已儲存 N 個欄位 · HH24:MI（最後一次改欄位結構的時刻）</summary>
-    [StringLength(40)]
-    public string? field_saved { get; set; }
-
-    /// <summary>[program] 量測程式的檔名；[run][pending] 這一次的量測程式檔名（InSpec 自己寫入是標題列上的名稱，搜尋資料夾找得到就是它的檔名），不知道是空的</summary>
+    /// <summary>[program] 量測程式的檔名；[recent][pending] 這一次的量測程式檔名（InSpec 自己寫入是標題列上的名稱，搜尋資料夾找得到就是它的檔名），不知道是空的</summary>
     [StringLength(32767)]
     public string? program_name { get; set; }
-
-    /// <summary>[program] 檔名轉大寫，跟料號比對</summary>
-    [StringLength(32767)]
-    public string? name_key { get; set; }
-
-    /// <summary>[program] 檔名含 SETUP（不分大小寫）</summary>
-    public bool? setup { get; set; }
-
-    /// <summary>[program] 修改時刻 YYYY-MM-DD HH24:MI</summary>
-    [StringLength(16)]
-    public string? changed_text { get; set; }
 
     /// <summary>[program] 量測程式所在的資料夾（完整路徑），寫在檔名下面</summary>
     [StringLength(32767)]
     public string? folder { get; set; }
 
-    /// <summary>[program] 修改時刻；inspec.inspec_scan 照路徑與它認哪幾支是新的或改過的</summary>
-    public DateTime? file_at { get; set; }
+    /// <summary>[program] 修改時刻 YYYY-MM-DD HH24:MI</summary>
+    [StringLength(16)]
+    public string? changed_text { get; set; }
 
-    /// <summary>[run] InSpec 寫出的那一筆（歸檔視窗的每一件事指向它）；InSpec 沒寫出東西是空的</summary>
-    public int? write_id { get; set; }
-
-    /// <summary>[run] 按下執行（InSpec 自己寫入是寫入）的那一天 YYYY-MM-DD；最近執行照它看某一段日子</summary>
-    [StringLength(10)]
-    public string? day { get; set; }
-
-    /// <summary>[run] 按下執行（InSpec 自己寫入是寫入）的時刻 YYYY-MM-DD HH24:MI</summary>
+    /// <summary>[recent] 按下執行（InSpec 自己寫入是寫入）的時刻 YYYY-MM-DD HH24:MI</summary>
     [StringLength(16)]
     public string? time_text { get; set; }
 
-    /// <summary>[run] 每一個欄位這一次的值，照現在的欄位順序；沒有值是空字串</summary>
-    public List<string>? field_values { get; set; }
+    /// <summary>[recent] 每一個欄位這一次的值，照現在的欄位順序一格接一格：{&quot;value&quot;: 第一欄, &quot;next&quot;: {&quot;value&quot;: 第二欄, &quot;next&quot;: …}}，最後一格的 next 是 null；沒有值是空字串（表格寫破折號）</summary>
+    [Column(TypeName = "jsonb")]
+    public string? values { get; set; }
 
-    /// <summary>[run] 從按下執行到跑完（或按了停止、InSpec 不見）幾秒，一位小數；沒有收尾、InSpec 自己寫入是空的</summary>
+    /// <summary>[recent] 從按下執行到跑完（或按了停止、InSpec 不見）幾秒，一位小數；沒有收尾、InSpec 自己寫入是空字串</summary>
     [StringLength(16)]
     public string? seconds_text { get; set; }
 
-    /// <summary>[run] 歸檔了</summary>
-    public bool? archived { get; set; }
-
-    /// <summary>[run] 按了停止</summary>
-    public bool? stopped { get; set; }
-
-    /// <summary>[run] 最近執行的歸檔那一格：已歸檔、沒有歸檔；按了停止是「沒有歸檔 · 已停止」</summary>
+    /// <summary>[recent] 最近執行的歸檔那一格：已歸檔、沒有歸檔；按了停止是「沒有歸檔 · 已停止」</summary>
     [StringLength(16)]
     public string? archive_mark { get; set; }
 
-    /// <summary>[run] 歸檔那一格的字色：沒有歸檔是平台的 Danger，歸檔了是空的（跟著那一列）</summary>
+    /// <summary>[recent] 歸檔那一格的字色：沒有歸檔是平台的 Danger，歸檔了是空的（跟著那一列）</summary>
     [StringLength(9)]
     public string? archive_ink { get; set; }
 
-    /// <summary>[run] 最近執行每一欄的字（時間、量測程式、每一個欄位的值、秒、歸檔）接起來轉大寫，最近執行以它搜尋</summary>
-    public string? search_key { get; set; }
+    /// <summary>[run] InSpec 寫出的那一筆（歸檔的事指向它）；InSpec 沒寫出東西是空的</summary>
+    public int? write_id { get; set; }
 
-    /// <summary>[run] 跑完的結果的標題：已歸檔／沒有歸檔</summary>
-    [StringLength(4)]
-    public string? title { get; set; }
-
-    /// <summary>[run] 跑完的結果標題旁的秒數「9.6 秒」；沒有收尾是空字串</summary>
-    [StringLength(16)]
-    public string? elapsed_text { get; set; }
-
-    /// <summary>[run] 寫進去的歸檔檔；沒歸檔是破折號</summary>
-    [StringLength(32767)]
-    public string? archive_text { get; set; }
-
-    /// <summary>[run] 按下執行的時刻 YYYY-MM-DD HH24:MI:SS</summary>
-    [StringLength(19)]
-    public string? started_text { get; set; }
-
-    /// <summary>[run] 備註，也是 InSpec 中途被關掉時跑完的結果的原因：沒執行、沒歸檔（按了停止、InSpec 中途被關掉、缺料號批號壓合的哪幾項、找不到路徑…）、改寫備份路徑的原因與 InSpec 跳出的訊息；沒有是空的</summary>
-    public string? note { get; set; }
-
-    /// <summary>[run] 跑完後量測程式標題旁那一行：已歸檔 {檔名}；InSpec 中途被關掉是「沒有歸檔 · InSpec 中途被關掉」；其他沒有歸檔是備註</summary>
-    public string? status_text { get; set; }
-
-    /// <summary>[run] 跑完要蓋上結果：按了停止不蓋；沒歸檔一定蓋，歸檔了照「跑完顯示結果」</summary>
-    public bool? shown { get; set; }
+    /// <summary>[run] 按了停止</summary>
+    public bool? stopped { get; set; }
 
     /// <summary>[run] 這一次執行的副本 run_{編號}.iwp，放在 InSpec 寫入的檔旁邊；InSpec 自己寫入是空的</summary>
     [StringLength(32767)]
     public string? copy_path { get; set; }
 
-    /// <summary>[run][pending] InSpec 寫出的這一筆內容；沒寫出東西是空的</summary>
-    public string? export { get; set; }
-
     /// <summary>[run] InSpecTool 跑完自動歸檔可以寫的檔；[pending] 歸檔視窗可以寫的檔；照先後是主要的、備份輸出路徑底下同樣的相對路徑，空的與有一層超過上限的不在裡面</summary>
     public List<string>? targets { get; set; }
+
+    /// <summary>[run][pending][block] InSpec 寫出的這一筆內容；沒寫出東西是空的</summary>
+    public string? export { get; set; }
+
+    /// <summary>[run] 要自動歸檔：InSpec 寫出了東西、沒按停止、有可以寫的檔；[pending] 有可以寫的檔</summary>
+    public bool? archiving { get; set; }
+
+    /// <summary>[run] 這一次記進日誌的結果：歸檔了是 success，沒有歸檔是 error</summary>
+    [StringLength(7)]
+    public string? kind { get; set; }
+
+    /// <summary>[run] 跑完後量測程式標題旁那一行，也是日誌的訊息：已歸檔 {檔名}；InSpec 中途被關掉是「沒有歸檔 · InSpec 中途被關掉」；其他沒有歸檔是備註</summary>
+    public string? status_text { get; set; }
+
+    /// <summary>[run][result] 歸檔了</summary>
+    public bool? archived { get; set; }
+
+    /// <summary>[run] 在歸檔視窗歸檔、路徑寫不進去改存到備份的：原因與存到哪裡；不是是空的</summary>
+    public string? saved_note { get; set; }
+
+    /// <summary>[run] 在歸檔視窗歸檔的最後一筆改存到備份了：視窗留著讓人看到，只剩關閉</summary>
+    public bool? finished { get; set; }
+
+    /// <summary>[run][pending] 現在一共有幾筆等著歸檔</summary>
+    public int? pending_count { get; set; }
+
+    /// <summary>[result] 跑完的結果的標題：已歸檔／沒有歸檔；[block] 寫入當下 InSpec 標題列上開著的量測程式名稱，沒開著是空的</summary>
+    [StringLength(260)]
+    public string? title { get; set; }
+
+    /// <summary>[result] 跑完的結果標題旁的秒數「9.6 秒」；沒有收尾是空字串</summary>
+    [StringLength(16)]
+    public string? elapsed_text { get; set; }
+
+    /// <summary>[result] 寫進去的歸檔檔；沒歸檔是破折號</summary>
+    [StringLength(32767)]
+    public string? archive_text { get; set; }
+
+    /// <summary>[result] 按下執行的時刻 YYYY-MM-DD HH24:MI:SS</summary>
+    [StringLength(19)]
+    public string? started_text { get; set; }
+
+    /// <summary>[result] 備註，也是 InSpec 中途被關掉時的原因：沒執行、沒歸檔（按了停止、InSpec 中途被關掉、缺料號批號壓合的哪幾項、找不到路徑…）、改寫備份路徑的原因與 InSpec 跳出的訊息；沒有是空的</summary>
+    public string? note { get; set; }
+
+    /// <summary>[result] InSpec 中途被關掉（跑完之前就不見，不是按了停止）：跑完的結果只寫原因與時間</summary>
+    public bool? aborted { get; set; }
+
+    /// <summary>[prompt] 填進 InSpec 的值；沒填是破折號</summary>
+    public string? value_text { get; set; }
 
     /// <summary>[pending] InSpec 寫入的時刻 HH24:MI:SS（歸檔視窗標題下那一行）</summary>
     [StringLength(8)]
     public string? written_text { get; set; }
-
-    /// <summary>[run][pending] 現在一共有幾筆等著歸檔（[run] 歸檔視窗歸檔了最後一筆、留著讓人看改存到備份時，標題下那一行照它寫）</summary>
-    public int? pending_count { get; set; }
 
     /// <summary>[pending] 歸檔視窗的路徑：操作員打的或選的檔，沒有就照料號算；料號是空的就是空字串</summary>
     [StringLength(32767)]
@@ -199,18 +189,79 @@ public partial class vw_inspec
     /// <summary>[pending] 歸檔視窗的料號：操作員最後一次改的或選檔帶出的，沒有就是這一筆的料號</summary>
     public string? part { get; set; }
 
-    /// <summary>[pending] 歸檔視窗寫不成的原因（路徑是空的、有一層超過上限、上一次找不到磁碟而且之後沒改過）；沒有是空的</summary>
+    /// <summary>[pending] 歸檔視窗寫不成的原因（路徑是空的、有一層超過上限、上一次找不到磁碟而且之後沒改過），沒有是空的；[state] 執行開不了的原因（「直接填」的欄位空著、量測程式不在或是空的），交了要執行的量測程式才有</summary>
     public string? fault { get; set; }
 
-    /// <summary>[run] 在歸檔視窗歸檔、路徑寫不進去改存到備份的：原因與存到哪裡；不是是空的</summary>
-    public string? saved_note { get; set; }
+    /// <summary>[pending] 這一筆就是歸檔視窗上現在那一筆：畫面上打的路徑、料號留著</summary>
+    public bool? same { get; set; }
 
-    /// <summary>[prompt] 填進 InSpec 的值；沒填是破折號</summary>
-    public string? value_text { get; set; }
+    /// <summary>[deed] 要記進 inspec 的那一列（欄名照 inspec 的 JSON），程式照它整列寫進去</summary>
+    [Column(TypeName = "jsonb")]
+    public string? deed { get; set; }
 
-    /// <summary>[total] 一共有幾次執行與 InSpec 自己寫入（含這一次交進來的封存列）</summary>
+    /// <summary>[deed] 這一件存的是哪一項：設定代碼，欄位結構是 fields；歸檔視窗與掃搜尋資料夾的是空的</summary>
+    [StringLength(12)]
+    public string? saved_key { get; set; }
+
+    /// <summary>[find] 平台設定的搜尋篩過之後看不看得到</summary>
+    public bool? shown { get; set; }
+
+    /// <summary>[match] 先讓操作員確認再填：對到的欄位是先確認再填，而且有值</summary>
+    public bool? confirm { get; set; }
+
+    /// <summary>[state] InSpec 寫入的檔（量測程式的自動匯出指到這裡）</summary>
+    [StringLength(32767)]
+    public string? input_file { get; set; }
+
+    /// <summary>[state] 搜尋資料夾；還沒選是空字串</summary>
+    [StringLength(32767)]
+    public string? search_folder { get; set; }
+
+    /// <summary>[state] 條碼解析間隔：條碼停止輸入多久後開始解析，毫秒</summary>
+    public decimal? interval { get; set; }
+
+    /// <summary>[state] 量測頁左欄上次拖到多寬，px</summary>
+    public decimal? left_width { get; set; }
+
+    /// <summary>[state] 最近執行那張表上次調成的版面；沒調過是空字串</summary>
+    public string? recent_layout { get; set; }
+
+    /// <summary>[state] 條碼框的字：照條碼填欄位、照畫面時是條碼框原樣；條碼跟著欄位時是每一格的值以 | 接起來（前面加 |，後面沒填的不補，全空是空字串）</summary>
+    public string? barcode { get; set; }
+
+    /// <summary>[state] 條碼含不允許的字元 _，擋下（每一欄清空）</summary>
+    public bool? blocked { get; set; }
+
+    /// <summary>[state] 量測程式清單是空的為什麼：part 第一個欄位還沒有值、none 搜尋資料夾裡沒有符合的檔、空字串有結果</summary>
+    [StringLength(4)]
+    public string? hint { get; set; }
+
+    /// <summary>[state] 用來找量測程式的字，以「」或「」接起來（沒有符合的檔時那一行寫它）</summary>
+    public string? tokens_text { get; set; }
+
+    /// <summary>[state] 清單上選中第幾支（0 起算，跟 program 的 ord 一樣）；沒有選中是空的</summary>
+    public int? chosen_at { get; set; }
+
+    /// <summary>[state] 一共有幾次執行與 InSpec 自己寫入（含這一次交進來的封存列）；零時最近執行那一行寫還沒有執行紀錄</summary>
     public int? run_count { get; set; }
 
-    /// <summary>[run] InSpec 中途被關掉（跑完之前就不見，不是按了停止）：跑完的結果只寫原因與時間</summary>
-    public bool? aborted { get; set; }
+    /// <summary>[state] 等著歸檔的第一筆（先寫入的那一筆）的編號；沒有是 0</summary>
+    public int? pending { get; set; }
+
+    /// <summary>[state] 已儲存 N 個欄位 · HH24:MI（最後一次改欄位結構的時刻）；一個欄位都沒有是空字串</summary>
+    [StringLength(40)]
+    public string? field_saved { get; set; }
+
+    /// <summary>[state] 平台設定的搜尋字搜到幾項：沒打字是一共幾項，一項都沒搜到是 0；沒交搜尋字是空的</summary>
+    public int? found { get; set; }
+
+    /// <summary>[state] 交進來的每一格的值（去掉前後的空白），欄位名稱 → 值；記一次執行、一筆寫入時照它寫</summary>
+    [Column(TypeName = "jsonb")]
+    public string? fields { get; set; }
+
+    /// <summary>[state] 執行副本的內容：原檔換成 CRLF，自動匯出指到 InSpec 寫入的檔、打開、分隔、Unicode；交了原檔的內容才有</summary>
+    public string? copy_text { get; set; }
+
+    /// <summary>[state] 交進來的 InSpec 寫入的檔有寫完的內容（讀回來之後要清空）</summary>
+    public bool? blank { get; set; }
 }

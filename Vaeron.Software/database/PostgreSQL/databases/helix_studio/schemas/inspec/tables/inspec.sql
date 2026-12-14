@@ -1,4 +1,4 @@
--- InSpecTool：每一列是一件發生過的事，是哪一種由 type 決定；只新增不改寫。現在的設定、欄位、量測程式、每一次執行走到哪裡，都由 vw_inspec 從這些事算出來
+-- InSpecTool：每一列是一件發生過的事，是哪一種由 type 決定；只新增不改寫。現在的設定、欄位、量測程式、每一次執行走到哪裡，都由 vw_inspec 從這些事算出來；要記哪幾件（設定改了沒有、掃到哪幾支新的、欄位怎麼換先後）也由 vw_inspec 列好，程式照它整列寫進來
 CREATE TABLE inspec.inspec (
     id          serial PRIMARY KEY,
     type        character varying(7) NOT NULL,
@@ -19,6 +19,7 @@ CREATE TABLE inspec.inspec (
     file_at     timestamp with time zone,
     exit_code   integer,
     export      text,
+    account_id  integer,
     created_at  timestamp with time zone NOT NULL DEFAULT now(),
     updated_at  timestamp with time zone NOT NULL DEFAULT now()
 );
@@ -66,9 +67,15 @@ COMMENT ON COLUMN inspec.inspec.exit_code IS '[finish] iscmd 的回傳代碼';
 
 COMMENT ON COLUMN inspec.inspec.export IS '[write] InSpec 寫出的這一筆內容（:BEGIN、:END 之間那一段）';
 
+COMMENT ON COLUMN inspec.inspec.account_id IS '這一列屬於哪一個帳號（列級安全照它）；HelixStudio 是一台電腦一份，不分帳號，一律是空值：每一個連上的程式都看得到';
+
 COMMENT ON COLUMN inspec.inspec.created_at IS '這件事發生的時刻';
 
 COMMENT ON COLUMN inspec.inspec.updated_at IS '這一列寫進來的時刻（只新增不改寫，跟 created_at 一樣）';
+
+-- 列級安全：空值的列誰都看得到；有帳號的列只有那個帳號看得到（程式每一次連上先 set_config('app.account_id', '', false)）
+ALTER TABLE inspec.inspec ENABLE ROW LEVEL SECURITY;
+CREATE POLICY see ON inspec.inspec USING (account_id IS NULL OR account_id = NULLIF(current_setting('app.account_id', true), '')::integer);
 
 -- 程式帳號（helix_app）讀寫這張表；封存寫好一個月時 archive 的觸發器經 inspec.inspec_archive_remove 以它的身分移掉寫進檔的列
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE inspec.inspec TO helix_app;

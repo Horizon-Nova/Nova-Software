@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -57,9 +58,9 @@ public static class Native
         return text.ToString();
     }
 
-    /// <summary>一個對話框裡每一個靜態文字控制項（Static）上的字，照 Windows 列出的先後</summary>
+    /// <summary>一個對話框裡每一個靜態文字控制項（Static）上的字，照 Windows 列出的先後、去掉前後的空白，空的不算，以空格接起來；都沒有是空字串</summary>
     /// <param name="parent">那一個對話框</param>
-    public static List<string> Words(IntPtr parent)
+    public static string Words(IntPtr parent)
     {
         var found = new List<string>();
         EnumChildWindows(parent, (hwnd, _) =>
@@ -67,8 +68,13 @@ public static class Native
             if (ClassOf(hwnd) == "Static") found.Add(TextOf(hwnd).Trim());
             return true;
         }, IntPtr.Zero);
-        return found;
+        return string.Join(" ", found.Where(one => one.Length > 0));
     }
+
+    /// <summary>某個程式開著的主視窗標題列：照名稱找到的行程裡第一個有標題的；沒開著、都沒有標題是空字串</summary>
+    /// <param name="name">行程名稱（不含 .exe）</param>
+    public static string TitleOf(string name) =>
+        Process.GetProcessesByName(name).Select(one => one.MainWindowTitle).FirstOrDefault(one => one.Length > 0) ?? string.Empty;
 
     /// <summary>InSpec 的提示對話框填一個值再按確定：打字型填輸入框 499、清單型選 1269、下拉型選 1297，有哪個用哪個；送標準確定（IDOK）</summary>
     /// <param name="dialog">提示對話框</param>

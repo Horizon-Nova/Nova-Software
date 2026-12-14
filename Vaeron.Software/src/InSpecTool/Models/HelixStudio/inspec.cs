@@ -89,6 +89,9 @@ public partial class inspec
     /// <summary>[write] InSpec 寫出的這一筆內容（:BEGIN、:END 之間那一段）</summary>
     public string? export { get; set; }
 
+    /// <summary>這一列屬於哪一個帳號（列級安全照它）；HelixStudio 是一台電腦一份，不分帳號，一律是空值：每一個連上的程式都看得到</summary>
+    public int? account_id { get; set; }
+
     /// <summary>這件事發生的時刻</summary>
     public DateTime created_at { get; set; }
 

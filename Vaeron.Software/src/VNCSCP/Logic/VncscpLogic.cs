@@ -11,8 +11,9 @@ namespace VNCSCP.Logic;
 /// <summary>VNCSCP 的邏輯：使用者的一個動作一支方法，查、做、寫回依序寫在裡面</summary>
 /// <remarks>
 /// 查與寫、讀本機的來源交給 VncscpStore；連機台交給 Core.Rfb；封存的月份交給平台的封存；自己不碰資料庫也不碰畫面。
-/// 每一格的字、照每一欄排用的值、機台上的檔案跟本機比、狀態、沒成功的原因、勾了幾台、不能送的原因、上次送的那一批、送完的結果都是 vw_vncscp 算好的；這裡只把列攤成畫面要的形狀，與算出要新增的那幾列。
-/// 只有正在送或測的那一件不在資料庫裡：進度跟著 Rfb 每送一塊的回報走，寫在那一台的 <see cref="Live"/> 上；那一台結束就寫一列 send／test，之後照 vw_vncscp。
+/// 篩選、計數、先後、每一格的字、能不能按、檢查打的字、機台上的檔案跟本機比、狀態、沒成功的原因、勾了幾台、不能送的原因、上次送的那一批、送完的結果、送之前要建的資料夾都是 vw_vncscp 算好的；
+/// 這裡只照 type 挑列、攤成畫面要的形狀，與算出要新增的那幾列。畫面上的值照 <see cref="Ask"/> 交給 vw_vncscp。
+/// 只有正在送或測的那一件不在資料庫裡：進度跟著 Rfb 每送一塊的回報走，寫在那一台的 <see cref="Live"/> 上；那一台開始寫一列 start、結束寫一列 send／test，之後照 vw_vncscp。
 /// 寫入的動作都回 <see cref="Answer"/>，畫面接著再要一次 <see cref="Main"/>。
 /// </remarks>
 public class VncscpLogic(VncscpStore store, ISecrets secrets, IArchiveReader archive)
@@ -25,7 +26,7 @@ public class VncscpLogic(VncscpStore store, ISecrets secrets, IArchiveReader arc
     /// <summary>正在送或測的每一台：開始時放進來、那一台結束時拿掉；主畫面照編號掛在那一台上</summary>
     private readonly Dictionary<int, Live> running = [];
 
-    /// <summary>這一批：正在做什麼、送的時候的總進度</summary>
+    /// <summary>這一批：正在做什麼、哪一批、送的時候的總進度</summary>
     private readonly Batch batch = new();
 
     /// <summary>正在看的來源資料夾與它的監看；沒在看是 null</summary>
@@ -52,27 +53,37 @@ public class VncscpLogic(VncscpStore store, ISecrets secrets, IArchiveReader arc
         var typed = shown ?? new Board();
 
         // 日期框的字：看得懂才拿來篩，看不懂的那一邊先不篩（框線轉紅、原因由表格的工具列寫）
-        var start = new[] { typed.from_text.Trim() }.Where(one => DateOnly.TryParseExact(one, Days, CultureInfo.InvariantCulture, DateTimeStyles.None, out _)).Select(one => (DateOnly?)DateOnly.ParseExact(one, Days, CultureInfo.InvariantCulture)).FirstOrDefault();
-        var end = new[] { typed.to_text.Trim() }.Where(one => DateOnly.TryParseExact(one, Days, CultureInfo.InvariantCulture, DateTimeStyles.None, out _)).Select(one => (DateOnly?)DateOnly.ParseExact(one, Days, CultureInfo.InvariantCulture)).FirstOrDefault();
+        DateOnly? start = DateOnly.TryParseExact(typed.from_text.Trim(), Days, CultureInfo.InvariantCulture, DateTimeStyles.None, out var from) ? from : null;
+        DateOnly? end = DateOnly.TryParseExact(typed.to_text.Trim(), Days, CultureInfo.InvariantCulture, DateTimeStyles.None, out var to) ? to : null;
 
         // 日期範圍涵蓋到的封存月份：讀得到的檔讀出來交給資料庫，讀不到的月份照實寫
         var archived = archive.Read(Records, start, end);
 
-        // 正在改的遠端路徑（擋下了的那一個）、右邊選到的那一筆、機台上的資料夾，連同搜得到的機台、符合搜尋與日期的紀錄、現在的來源、它的每一個檔、總數與勾選
-        var ask = new Ask { path = typed.path_typed, path_machine = typed.path_edit_id, event_id = typed.pick_id, browse = Peeked(typed) };
-        var rows = store.QueryItems([.. picked], typed.query, typed.log_query.Trim().ToLowerInvariant(), start, end, archived, ask);
+        // 畫面上的值交給 vw_vncscp，查這一頁的每一列
+        var rows = store.QueryItems(new Ask
+        {
+            picked = [.. picked],
+            query = typed.query,
+            word = typed.log_query,
+            from = start?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+            to = end?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+            pick = typed.pick_id,
+            path = typed.path_typed,
+            path_machine = typed.path_edit_id,
+            browse = peek?.Json(typed.browse_adding, typed.browse_name, typed.browse_tried),
+            mode = batch.mode,
+            running = [.. running.Keys],
+            run = batch.run,
+            open = typed.add_open,
+            removing = typed.remove_id > 0,
+        }, archived);
         var source = rows.Single(row => row.type == "source");
         var summary = rows.Single(row => row.type == "summary");
         var locked = batch.mode.Length > 0;
-        var why = $"{summary.why_text}";
-        var refused = typed.path_edit_id > 0 ? $"{summary.path_note}" : string.Empty;
 
-        // 右邊選到的那一筆：選過的還在就是它，不然是看得到的最新一筆失敗，都沒有就是最新的那一筆；不是畫面上選的那一筆就再要一次它（複製的字、每一個檔）
-        var events = rows.Where(row => row.type == "event").ToList();
-        var chosen = events.Where(row => row.id == typed.pick_id).Concat(events.Where(row => row.note_ink == "Danger")).Concat(events).FirstOrDefault();
-        var detail = chosen is null || chosen.id == typed.pick_id ? rows : store.QueryItem([.. picked], [], new Ask { event_id = chosen.id ?? 0 });
-        var pick = detail
-            .Where(row => row.type == "event" && row.id == chosen?.id)
+        // 右邊選到的那一筆（vw_vncscp 挑好的）、它的可能原因與每一個檔
+        var pick = rows
+            .Where(row => row.type == "pick")
             .Select(row => new PickView
             {
                 id = row.id ?? 0,
@@ -86,13 +97,21 @@ public class VncscpLogic(VncscpStore store, ISecrets secrets, IArchiveReader arc
                 took_text = $"{row.took_text}",
                 reply_text = $"{row.reply_text}",
                 reply_from = $"{row.reply_from}",
-                from_on = $"{row.reply_from}".Length > 0,
-                causes = [.. (row.causes ?? []).Select((text, at) => new CauseRow { n = $"{at + 1}", text = text, look_on = row.look_at == at + 1 && row.machine_id is not null, look_path = $"{row.look_path}", look_machine = row.machine_id ?? 0 })],
-                no_causes = (row.causes ?? []).Count == 0,
+                from_on = row.from_on == true,
+                causes = [.. rows.Where(one => one.type == "cause").Select(one => new CauseRow
+                {
+                    n = $"{one.id}",
+                    text = $"{one.cause_text}",
+                    look_on = one.look_on == true,
+                    look_path = $"{one.look_path}",
+                    look_machine = one.machine_id ?? 0,
+                    look_title = $"{one.title}",
+                })],
+                no_causes = row.no_causes == true,
                 file_sum = $"{row.file_sum}",
                 copy_text = $"{row.event_copy}",
                 copied = typed.copied && typed.pick_id == row.id,
-                files = [.. detail.Where(one => one.type == "arrival").Select(one => new ArrivalRow
+                files = [.. rows.Where(one => one.type == "arrival").Select(one => new ArrivalRow
                 {
                     id = one.id ?? 0,
                     file_label = $"{one.file_label}",
@@ -107,49 +126,55 @@ public class VncscpLogic(VncscpStore store, ISecrets secrets, IArchiveReader arc
             .DefaultIfEmpty(new PickView())
             .First();
 
-        // 機台上的資料夾：正在看的那一個、位置的每一段、裡面的每一項；按不按得下去照它讀到哪一步、那一台在不在跑
-        var look = rows.Where(row => row.type == "browse").FirstOrDefault();
-        var ready = peek?.phase == "ready";
-        var here = peek?.dir ?? string.Empty;
-        var busy = peek is not null && running.ContainsKey(peek.machine);
-        var view = new BrowseView
-        {
-            on = look is not null,
-            machine_id = peek?.machine ?? 0,
-            title = look?.title ?? "—",
-            address = look?.address ?? string.Empty,
-            here = here,
-            crumbs = [.. rows.Where(row => row.type == "crumb").Select(row => new CrumbRow { text = $"{row.entry_name}", dir = $"{row.here}", here = row.same_path == true, away = row.same_path != true, mono = row.id > 0 })],
-            note = $"{look?.browse_note}",
-            note_on = $"{look?.browse_note}".Length > 0,
-            note_bad = look?.browse_bad == true,
-            fault_on = $"{look?.fault_title}".Length > 0,
-            fault_title = $"{look?.fault_title}",
-            reply_text = $"{look?.reply_text}",
-            reply_from = $"{look?.reply_from}",
-            causes = [.. (look?.causes ?? []).Select((text, at) => new CauseRow { n = $"{at + 1}", text = text })],
-            adding = typed.browse_adding,
-            name_line = $"{look?.name_line}",
-            name_bad = typed.browse_tried && $"{look?.name_fault}".Length > 0,
-            entries = [.. rows.Where(row => row.type == "entry").Select(row => new EntryRow
+        // 機台上的資料夾：正在看的那一個、位置的每一段、裡面的每一項、沒成功的可能原因；按不按得下去 vw_vncscp 照讀到哪一步、那一台在不在跑寫好
+        var view = rows
+            .Where(row => row.type == "browse")
+            .Select(row => new BrowseView
             {
-                id = row.id ?? 0,
-                name = $"{row.entry_name}",
-                entry_tip = $"{row.entry_tip}",
-                kind_text = $"{row.kind_text}",
-                kind_sort = row.kind_sort ?? 0,
-                size_text = row.size_text,
-                size_sort = row.size_sort,
-                mtime_text = row.mtime_text,
-                mtime_sort = row.mtime_sort,
-                go = row.here,
-            })],
-            none_text = look?.browse_none ?? "—",
-            reload_off = peek is null || peek.phase is "connect" or "list",
-            new_off = !ready || here.Length == 0 || busy,
-            use_off = !ready || here.Length == 0 || $"{look?.path_fault}".Length > 0 || busy || locked || look?.same_path == true,
-            count_text = look?.entry_count is int count ? $"{count}" : "—",
-        };
+                on = true,
+                machine_id = row.id ?? 0,
+                title = $"{row.title}",
+                address = $"{row.address}",
+                here = $"{row.here}",
+                crumbs = [.. rows.Where(one => one.type == "crumb").Select(one => new CrumbRow { text = $"{one.entry_name}", dir = $"{one.here}", here = one.same_path == true, away = one.away == true, mono = one.mono == true })],
+                note = $"{row.browse_note}",
+                note_on = row.browse_note is { Length: > 0 },
+                note_bad = row.browse_bad == true,
+                fault_on = row.fault_title is { Length: > 0 },
+                fault_title = $"{row.fault_title}",
+                reply_text = $"{row.reply_text}",
+                reply_from = $"{row.reply_from}",
+                causes = [.. rows.Where(one => one.type == "reason").Select(one => new CauseRow { n = $"{one.id}", text = $"{one.cause_text}" })],
+                adding = typed.browse_adding,
+                name_line = $"{row.name_line}",
+                name_bad = row.name_bad == true,
+                entries = [.. rows.Where(one => one.type == "entry").Select(one => new EntryRow
+                {
+                    id = one.id ?? 0,
+                    name = $"{one.entry_name}",
+                    entry_tip = $"{one.entry_tip}",
+                    kind_text = $"{one.kind_text}",
+                    kind_sort = one.kind_sort ?? 0,
+                    size_text = one.size_text,
+                    size_sort = one.size_sort,
+                    mtime_text = one.mtime_text,
+                    mtime_sort = one.mtime_sort,
+                    go = one.here,
+                })],
+                none_text = $"{row.browse_none}",
+                reload_off = row.reload_off == true,
+                new_off = row.new_off == true,
+                use_off = row.use_off == true,
+                count_text = $"{row.count_text}",
+            })
+            .DefaultIfEmpty(new BrowseView { adding = typed.browse_adding })
+            .First();
+
+        // 正在跑的那一批那一行：完成幾台、送了多少由 vw_vncscp 算，還在送的那幾台由 Batch 照進度加上去
+        batch.head = $"{summary.run_text}";
+        batch.done = summary.run_done ?? 0;
+        batch.total_kb = $"{summary.run_total_kb}";
+        batch.at = $"{summary.run_at}";
 
         return new Board
         {
@@ -200,8 +225,8 @@ public class VncscpLogic(VncscpStore store, ISecrets secrets, IArchiveReader arc
                 title = $"{row.title}",
                 address = $"{row.address}",
                 addr_sort = $"{row.addr_sort}",
-                remote_path = row.id == typed.path_edit_id && refused.Length > 0 ? typed.path_typed : $"{row.remote_path}",
-                path_bad = row.id == typed.path_edit_id && refused.Length > 0,
+                remote_path = $"{row.remote_path}",
+                path_bad = row.path_bad == true,
                 path_title = $"{row.path_title}",
                 copy_text = $"{row.copy_text}",
                 copy_title = $"{row.copy_title}",
@@ -216,21 +241,21 @@ public class VncscpLogic(VncscpStore store, ISecrets secrets, IArchiveReader arc
                 live = running.GetValueOrDefault(row.id ?? 0),
             })],
             machine_count = summary.machine_count ?? 0,
-            has_machines = summary.machine_count > 0,
-            no_machines = summary.machine_count == 0,
+            has_machines = summary.has_machines == true,
+            no_machines = summary.no_machines == true,
             last_count = summary.last_count ?? 0,
             last_title = $"{summary.last_title}",
-            has_last = summary.last_count > 0,
+            has_last = summary.has_last == true,
             checked_count = summary.checked_count ?? 0,
             hidden_count = summary.hidden_count ?? 0,
-            hidden_on = summary.hidden_count > 0,
+            hidden_on = summary.hidden_on == true,
 
             // 只勾了一台：工具列多「編輯…」「移除」（問要不要移除的時候不寫）
-            one_id = summary.checked_count == 1 && picked.Count == 1 ? picked.Single() : 0,
-            one_on = summary.checked_count == 1 && typed.remove_id == 0,
+            one_id = summary.one_id ?? 0,
+            one_on = summary.one_on == true,
             remove_on = typed.remove_id > 0,
 
-            // 最近送出與測試
+            // 最近送出與測試：符合搜尋與日期的每一筆，清單上選到的是右邊那一筆
             log = [.. rows.Where(row => row.type == "event").Select(row => new LogRow
             {
                 id = row.id ?? 0,
@@ -244,17 +269,30 @@ public class VncscpLogic(VncscpStore store, ISecrets secrets, IArchiveReader arc
                 note_text = $"{row.note_text}",
                 note_ink = row.note_ink,
             })],
-            pick_row = null,
+            log_count = summary.log_count ?? 0,
+            pick_row = rows.Where(row => row.type == "pick").Select(row => new LogRow
+            {
+                id = row.id ?? 0,
+                at_text = $"{row.at_text}",
+                at_sort = row.at_sort,
+                machine_title = $"{row.machine_title}",
+                action_text = $"{row.action_text}",
+                what_text = $"{row.what_text}",
+                took_text = $"{row.took_text}",
+                took_sort = row.took_sort ?? 0,
+                note_text = $"{row.note_text}",
+                note_ink = row.note_ink,
+            }).FirstOrDefault(),
             pick = pick,
-            path_note = refused,
-            path_note_bad = refused.Length > 0,
-            path_note_on = (typed.path_editing > 0 || refused.Length > 0) && !locked,
+            path_note = $"{summary.path_note}",
+            path_note_bad = summary.path_bad == true,
+            path_note_on = (typed.path_editing > 0 || summary.path_bad == true) && !locked,
             browse = view,
             lower_log = typed.lower is not ("files" or "browse"),
             lower_files = typed.lower == "files",
             lower_browse = typed.lower == "browse",
             archive = archived,
-            none_text = (summary.event_count ?? 0) == 0 ? "還沒有送出或測試過" : "沒有符合的紀錄",
+            none_text = $"{summary.none_text}",
 
             // 跟著正在跑的那一件走的值
             batch = batch,
@@ -264,27 +302,30 @@ public class VncscpLogic(VncscpStore store, ISecrets secrets, IArchiveReader arc
             idle = batch.mode != "send",
             testing = batch.mode == "test",
             any_running = running.Count > 0,
-            can_test = !locked && summary.checked_count > 0,
-            can_send = !locked && why.Length == 0,
+            can_test = summary.can_test == true,
+            can_send = summary.can_send == true,
 
             // 送出鈕前面那一句：不能送的原因，不然是上一次送完的結果
-            send_note = why.Length > 0 ? why : $"{summary.done_text}",
-            send_danger = why.Length == 0 && summary.done_danger == true,
+            send_note = $"{summary.send_note}",
+            send_danger = summary.send_danger == true,
 
             // 新增機台那一列
             edit_on = typed.edit_id > 0,
-            add_closed = !typed.add_open && summary.machine_count > 0,
-            first_use = !typed.add_open && summary.machine_count == 0,
-        }.Picked();
+            add_closed = summary.add_closed == true,
+            first_use = summary.first_use == true,
+        };
     }
 
     /// <summary>勾或取消一台、按全選：看得到的那幾台照表格寫回的勾記下來；被搜尋藏起來的不動</summary>
     /// <param name="shown">看得到的每一台，勾已經是表格寫回的</param>
     public Answer Check(IReadOnlyList<MachineRow> shown)
     {
-        // 看得到的那幾台先拿掉，再放回勾了的（正在跑的時候表格的勾選框按不下去）
-        picked.ExceptWith(shown.Select(row => row.id));
-        picked.UnionWith(shown.Where(row => row.picked).Select(row => row.id));
+        // 看得到的每一台照表格寫回的勾記下來（正在跑的時候表格的勾選框按不下去）
+        foreach (var row in shown)
+        {
+            if (row.picked) picked.Add(row.id);
+            else picked.Remove(row.id);
+        }
 
         return new Answer { kind = "success" };
     }
@@ -293,23 +334,23 @@ public class VncscpLogic(VncscpStore store, ISecrets secrets, IArchiveReader arc
     public Answer CheckLast()
     {
         // 上次送的那一批，vw_vncscp 的 summary 列帶著
-        var summary = store.QueryItem([.. picked], []).Single(row => row.type == "summary");
-        var last = summary.last_ids ?? [];
+        var summary = store.QueryItem(new Ask { picked = [.. picked], ids = [], mode = batch.mode }).Single(row => row.type == "summary");
 
-        // 正在送或測的時候不能改勾
+        // 改不了的原因：正在送或測
         var faults = new[]
             {
-                (Fault: batch.mode.Length > 0, Text: "正在送出或測試連線"),
+                (Fault: summary.lock_text is not null, Text: "正在送出或測試連線"),
             }
             .Where(one => one.Fault)
             .Select(one => one.Text)
             .ToList();
 
-        new[] { last }.Where(_ => faults.Count == 0).ToList().ForEach(ids =>
+        // 只勾上次送的那幾台
+        if (faults.Count == 0)
         {
             picked.Clear();
-            picked.UnionWith(ids);
-        });
+            picked.UnionWith(summary.last_ids ?? []);
+        }
 
         return faults
             .Take(1)
@@ -331,18 +372,19 @@ public class VncscpLogic(VncscpStore store, ISecrets secrets, IArchiveReader arc
     public Answer Scan(string kind, IReadOnlyList<string> chosen, Action changed)
     {
         // 現在的來源：最後一次讀的資料夾與它的每一個檔
-        var now = store.QueryItem([.. picked], []);
+        var now = store.QueryItem(new Ask { picked = [.. picked], ids = [] });
         var held = now.Single(row => row.type == "source");
         Interlocked.Exchange(ref dirty, 0);
 
         // 這一次讀哪裡：再讀一次照現在的來源，選了就是選的
-        var where = kind == "again" ? held.local_path : kind == "folder" ? chosen.Select(one => one.TrimEnd('\\') + "\\").FirstOrDefault() : null;
+        var where = kind == "again" ? held.local_path : kind == "folder" && chosen.Count > 0 ? chosen[0].TrimEnd('\\') + "\\" : null;
         IReadOnlyList<string> list = kind == "again" && where is null ? [.. now.Where(row => row.type == "file").Select(row => $"{row.local_path}")] : kind == "files" ? chosen : [];
 
         // 讀一次；從來沒選過來源就沒有東西可讀
         var read = store.ReadSourceList(where, list);
-        var scans = new[] { new vncscp { type = "scan", folder = where } }.Where(_ => where is not null || list.Count > 0).ToList();
+        List<vncscp> scans = where is not null || list.Count > 0 ? [new vncscp { type = "scan", folder = where }] : [];
 
+        // 記下這一次讀，再記下讀到的每一個檔
         store.InsertVncscpList(scans);
         store.InsertVncscpList([.. scans.SelectMany(scan => read.Select(one => new vncscp
         {
@@ -358,10 +400,10 @@ public class VncscpLogic(VncscpStore store, ISecrets secrets, IArchiveReader arc
         if (scans.Count > 0 && (where != watched || watching is null))
         {
             watching?.Dispose();
-            watching = new[] { where }.OfType<string>().Select(one => store.WatchSource(one, () =>
+            watching = where is null ? null : store.WatchSource(where, () =>
             {
                 if (Interlocked.Exchange(ref dirty, 1) == 0) changed();
-            })).FirstOrDefault();
+            });
             watched = where;
         }
 
@@ -371,6 +413,7 @@ public class VncscpLogic(VncscpStore store, ISecrets secrets, IArchiveReader arc
     /// <summary>離開這一頁：不再看來源資料夾的變動；送到一半的照樣送完、照樣記下來</summary>
     public Answer Leave()
     {
+        // 不再看來源資料夾，關掉瀏覽的那一條連線
         watching?.Dispose();
         watching = null;
         watched = null;
@@ -383,14 +426,15 @@ public class VncscpLogic(VncscpStore store, ISecrets secrets, IArchiveReader arc
 
     #region 送出與測試
 
-    /// <summary>送到勾選的機台：每台送到自己的遠端路徑、一台一條連線同時送；每台結束就寫一列 send</summary>
+    /// <summary>送到勾選的機台：每台送到自己的遠端路徑、一台一條連線同時送；每台開始寫一列 start，結束寫一列 send</summary>
     /// <remarks>送的是現在的來源（畫面在送之前先讀過一次）。勾的有一台沒填遠端路徑、還沒選來源就不送（原因 vw_vncscp 寫好）。
-    /// 連不上（等 Windows 回報）、被拒、送到一半斷掉，照 Rfb 給的事實寫進那一台；按了那一台的取消是 cancelled、全部取消是 stopped，送到多少照實記下；其他台照送。</remarks>
+    /// 連不上（等 Windows 回報）、被拒、送到一半斷掉，照 Rfb 給的事實寫進那一台；按了那一台的取消是 cancelled、全部取消是 stopped，送到多少照實記下；其他台照送。
+    /// UltraVNC 收檔沒有冪等的認法（同一個檔再送一次就是再寫一次），所以沒寫完的那一台不自動重送，由使用者看了結果再按一次。</remarks>
     /// <param name="changed">開始時與每一台結束時叫一次，畫面重讀主畫面</param>
     public async Task<Answer> Send(Action changed)
     {
-        // 勾的每一台現在的樣子、現在的來源、不能送的原因
-        var rows = store.QueryItem([.. picked], [.. picked]);
+        // 勾的每一台（不管搜尋）現在的樣子、送到哪裡、要先建的資料夾，現在的來源與不能送的原因
+        var rows = store.QueryItem(new Ask { picked = [.. picked], ids = [.. picked], mode = batch.mode });
         var source = rows.Single(row => row.type == "source");
         var summary = rows.Single(row => row.type == "summary");
         var files = rows.Where(row => row.type == "file").Select(row => ($"{row.local_path}", $"{row.file_name}")).ToList();
@@ -398,30 +442,32 @@ public class VncscpLogic(VncscpStore store, ISecrets secrets, IArchiveReader arc
         // 送不成的原因
         var faults = new[]
             {
-                (Fault: batch.mode.Length > 0, Text: "正在送出或測試連線"),
+                (Fault: summary.lock_text is not null, Text: "正在送出或測試連線"),
                 (Fault: $"{summary.why_text}".Length > 0, Text: $"{summary.why_text}"),
             }
             .Where(one => one.Fault)
             .Select(one => one.Text)
             .ToList();
 
-        // 每台一件：送到它現在的遠端路徑
+        // 每台一件，先記下開始送（同一批同一台只能開始一次）
         var group = Guid.NewGuid();
         var jobs = rows
             .Where(row => row.type == "machine" && faults.Count == 0)
             .Select(row => (Machine: row, Live: new Live { mode = "send", started = DateTime.UtcNow, total = source.file_bytes ?? 0 }))
             .ToList();
 
-        // 送的那幾台不再開著瀏覽的那一條連線（同一台同時只用一條）
-        jobs.Where(job => peek?.machine == job.Machine.id).ToList().ForEach(_ => peek!.Drop());
+        store.InsertVncscpList([.. jobs.Select(job => new vncscp { type = "start", batch = group, machine_id = job.Machine.id, bytes = source.file_bytes })]);
+
+        // 掛上正在跑的那一件；送的那一台不再開著瀏覽的那一條連線（同一台同時只用一條）
+        jobs.ForEach(job => running[job.Machine.id ?? 0] = job.Live);
+
+        if (peek is not null && running.ContainsKey(peek.machine)) peek.Drop();
 
         if (jobs.Count > 0)
         {
             batch.mode = "send";
-            batch.started = DateTime.UtcNow;
-            batch.each = source.file_bytes ?? 0;
+            batch.run = group;
             batch.lives = [.. jobs.Select(job => job.Live)];
-            jobs.ForEach(job => running[job.Machine.id ?? 0] = job.Live);
             batch.Refresh();
         }
 
@@ -434,7 +480,7 @@ public class VncscpLogic(VncscpStore store, ISecrets secrets, IArchiveReader arc
             var (outcome, step, detail, reply) = ("ok", (string?)null, (string?)null, (string?)null);
             var puts = new List<Rfb.Put>();
 
-            // 用保險箱裡的密碼登入、打開檔案傳輸，送到這台的遠端路徑；每送到一個千分點更新一次進度，每個檔結束記下它送到沒有（建不出的跳過、其他照送）
+            // 用保險箱裡的密碼登入、打開檔案傳輸，送到這台的遠端路徑；每送到一個千分點更新一次進度，每個檔結束記下它送到沒有（建不出的跳過、其他照送，送到一半的也記）
             try
             {
                 await Rfb.Login(session, $"{job.Machine.ip}", job.Machine.port ?? 0, secrets.Secret($"machine:{job.Machine.id}"), job.Live.Refresh, job.Live.cut.Token);
@@ -442,7 +488,7 @@ public class VncscpLogic(VncscpStore store, ISecrets secrets, IArchiveReader arc
                 await Rfb.Open(session, job.Live.cut.Token);
                 job.Live.phase = "send";
                 job.Live.Refresh();
-                await Rfb.Send(session, files, $"{job.Machine.remote_path}", sent =>
+                await Rfb.Send(session, files, $"{job.Machine.send_root}", job.Machine.send_dirs ?? [], sent =>
                 {
                     var mark = job.Live.total == 0 ? 1000 : sent * 1000 / job.Live.total;
                     var moved = mark != job.Live.step;
@@ -462,17 +508,11 @@ public class VncscpLogic(VncscpStore store, ISecrets secrets, IArchiveReader arc
             }
             catch (Exception error)
             {
+                // 其他錯（例：讀不到本機的檔、保險箱解不開）：照原文記進這一台的結果，最近送出與測試、日誌都查得到
                 (outcome, step, detail, reply) = ("error", null, error.Message, error.Message);
             }
 
-            // 停在半路（取消、斷線）時正在送的那一個檔：送到的位元組照累計的算；一點都還沒送到的就是沒送，不記
-            var cut = files
-                .Skip(puts.Count)
-                .Take(1)
-                .Select(one => new Rfb.Put(one.Item2, new System.IO.FileInfo(one.Item1).Length, job.Live.sent - puts.Sum(put => put.Sent), "cut", null, string.Empty))
-                .Where(one => outcome is not ("ok" or "cannot-create") && one.Sent > 0);
-
-            // 寫下這一台送完的那一列與每一個試過的檔（最近送出與測試照它列，這一台現在的樣子也照它算）；拿掉正在跑的那一件
+            // 寫下這一台送完的那一列與每一個試過的檔（最近送出與測試照它列，這一台現在的樣子也照它算）
             store.InsertVncscpList([new vncscp
             {
                 type = "send",
@@ -489,7 +529,7 @@ public class VncscpLogic(VncscpStore store, ISecrets secrets, IArchiveReader arc
                 step = step,
                 detail = detail,
                 reply = reply,
-            }, .. puts.Concat(cut).Select(one => new vncscp
+            }, .. puts.Select(one => new vncscp
             {
                 type = "put",
                 machine_id = job.Machine.id,
@@ -500,6 +540,8 @@ public class VncscpLogic(VncscpStore store, ISecrets secrets, IArchiveReader arc
                 outcome = one.Outcome,
                 reply = one.Reply,
             })]);
+
+            // 拿掉正在跑的那一件
             job.Live.end = outcome == "ok" ? "ok" : outcome is "cancelled" or "stopped" ? "stop" : "fail";
             job.Live.cut.Dispose();
             running.Remove(job.Machine.id ?? 0);
@@ -511,11 +553,12 @@ public class VncscpLogic(VncscpStore store, ISecrets secrets, IArchiveReader arc
         if (jobs.Count > 0)
         {
             batch.mode = string.Empty;
+            batch.run = null;
             batch.Refresh();
         }
 
         // 這一批的結果：vw_vncscp 的 summary 列帶著；沒全部成功時，每一台沒成功的事實記進日誌
-        var after = store.QueryItem([.. picked], []).Single(row => row.type == "summary");
+        var after = store.QueryItem(new Ask { picked = [.. picked], ids = [] }).Single(row => row.type == "summary");
 
         return faults
             .Take(1)
@@ -526,41 +569,43 @@ public class VncscpLogic(VncscpStore store, ISecrets secrets, IArchiveReader arc
             .First();
     }
 
-    /// <summary>測試連線：勾選的每台連一次、登入一次，記下花了幾毫秒；每台結束就寫一列 test</summary>
+    /// <summary>測試連線：勾選的每台連一次、登入一次，記下花了幾毫秒；每台開始寫一列 start，結束寫一列 test</summary>
     /// <param name="changed">開始時與每一台結束時叫一次，畫面重讀主畫面</param>
     public async Task<Answer> Test(Action changed)
     {
-        // 勾的每一台現在的樣子
-        var rows = store.QueryItem([.. picked], [.. picked]);
+        // 勾的每一台（不管搜尋）現在的樣子
+        var rows = store.QueryItem(new Ask { picked = [.. picked], ids = [.. picked], mode = batch.mode });
         var summary = rows.Single(row => row.type == "summary");
 
         // 測不成的原因
         var faults = new[]
             {
-                (Fault: batch.mode.Length > 0, Text: "正在送出或測試連線"),
+                (Fault: summary.lock_text is not null, Text: "正在送出或測試連線"),
                 (Fault: summary.checked_count == 0, Text: "還沒勾機台"),
             }
             .Where(one => one.Fault)
             .Select(one => one.Text)
             .ToList();
 
-        // 每台一件
+        // 每台一件，先記下開始測
         var group = Guid.NewGuid();
         var jobs = rows
             .Where(row => row.type == "machine" && faults.Count == 0)
             .Select(row => (Machine: row, Live: new Live { mode = "test", started = DateTime.UtcNow }))
             .ToList();
 
-        // 測的那幾台不再開著瀏覽的那一條連線（同一台同時只用一條）
-        jobs.Where(job => peek?.machine == job.Machine.id).ToList().ForEach(_ => peek!.Drop());
+        store.InsertVncscpList([.. jobs.Select(job => new vncscp { type = "start", batch = group, machine_id = job.Machine.id })]);
+
+        // 掛上正在跑的那一件；測的那一台不再開著瀏覽的那一條連線（同一台同時只用一條）
+        jobs.ForEach(job => running[job.Machine.id ?? 0] = job.Live);
+
+        if (peek is not null && running.ContainsKey(peek.machine)) peek.Drop();
 
         if (jobs.Count > 0)
         {
             batch.mode = "test";
-            batch.started = DateTime.UtcNow;
-            batch.each = 0;
+            batch.run = group;
             batch.lives = [.. jobs.Select(job => job.Live)];
-            jobs.ForEach(job => running[job.Machine.id ?? 0] = job.Live);
             batch.Refresh();
         }
 
@@ -588,10 +633,11 @@ public class VncscpLogic(VncscpStore store, ISecrets secrets, IArchiveReader arc
             }
             catch (Exception error)
             {
+                // 其他錯（例：保險箱解不開）：照原文記進這一台的結果，最近送出與測試、日誌都查得到
                 (outcome, step, detail, reply) = ("error", null, error.Message, error.Message);
             }
 
-            // 寫下這一台測完的那一列（最近送出與測試照它列，這一台現在的樣子也照它算）；拿掉正在跑的那一件
+            // 寫下這一台測完的那一列（最近送出與測試照它列，這一台現在的樣子也照它算）
             store.InsertVncscpList([new vncscp
             {
                 type = "test",
@@ -606,6 +652,8 @@ public class VncscpLogic(VncscpStore store, ISecrets secrets, IArchiveReader arc
                 detail = detail,
                 reply = reply,
             }]);
+
+            // 拿掉正在跑的那一件
             job.Live.end = outcome == "ok" ? "ok" : outcome is "cancelled" or "stopped" ? "stop" : "fail";
             job.Live.cut.Dispose();
             running.Remove(job.Machine.id ?? 0);
@@ -617,11 +665,12 @@ public class VncscpLogic(VncscpStore store, ISecrets secrets, IArchiveReader arc
         if (jobs.Count > 0)
         {
             batch.mode = string.Empty;
+            batch.run = null;
             batch.Refresh();
         }
 
         // 這一批的結果；沒全部成功時，每一台沒成功的事實記進日誌
-        var after = store.QueryItem([.. picked], []).Single(row => row.type == "summary");
+        var after = store.QueryItem(new Ask { picked = [.. picked], ids = [] }).Single(row => row.type == "summary");
 
         return faults
             .Take(1)
@@ -632,32 +681,32 @@ public class VncscpLogic(VncscpStore store, ISecrets secrets, IArchiveReader arc
             .First();
     }
 
-    /// <summary>取消：給了編號只停那一台、其他照送（記成 cancelled）；沒給就全部停下（記成 stopped）；每一台照它停在哪裡寫下結束（送了多少、等了多久由 vw_vncscp 寫）</summary>
-    /// <param name="id">只停的那一台；0 是全部</param>
+    /// <summary>取消：給了編號只停那一台、其他照送（記成 cancelled）；給 0 全部停下（記成 stopped）；每一台照它停在哪裡寫下結束（送了多少、等了多久由 vw_vncscp 寫）</summary>
+    /// <param name="id">只停的那一台；0 是全部；-1 是沒有對著哪一台</param>
     public Answer Cancel(int id)
     {
         // 要停的那幾台：還在跑的
-        var stopping = running.Where(one => id == 0 || one.Key == id).Select(one => one.Value).ToList();
+        List<Live> stopping = id == 0 ? [.. running.Values] : running.TryGetValue(id, out var one) ? [one] : [];
 
         // 停不了的原因
         var faults = new[]
             {
                 (Fault: stopping.Count == 0, Text: "這一台已經結束了"),
             }
-            .Where(one => one.Fault)
-            .Select(one => one.Text)
+            .Where(fault => fault.Fault)
+            .Select(fault => fault.Text)
             .ToList();
 
         // 記下怎麼取消的，再關掉它的連線
-        stopping.ForEach(one =>
+        stopping.ForEach(live =>
         {
-            one.cancel = id == 0 ? "stopped" : "cancelled";
-            one.cut.Cancel();
+            live.cancel = id == 0 ? "stopped" : "cancelled";
+            live.cut.Cancel();
         });
 
         return faults
             .Take(1)
-            .Select(one => new Answer { kind = "error", message = one })
+            .Select(text => new Answer { kind = "error", message = text })
             .DefaultIfEmpty(new Answer { kind = "success" })
             .First();
     }
@@ -666,7 +715,7 @@ public class VncscpLogic(VncscpStore store, ISecrets secrets, IArchiveReader arc
 
     #region 機台上的資料夾
 
-    /// <summary>瀏覽一台機台上的資料夾（瀏覽…、點分頁、位置的一段、清單上的資料夾或磁碟、重新整理、看機台上的這個資料夾、建好資料夾）：用那一台的 UltraVNC 檔案傳輸列出來</summary>
+    /// <summary>瀏覽一台機台上的資料夾（瀏覽…、點分頁、位置的一段、清單上的資料夾或磁碟、重新整理、看機台上的這個資料夾）：用那一台的 UltraVNC 檔案傳輸列出來</summary>
     /// <remarks>同一台一直用同一條連線：第一次連上、登入、打開檔案傳輸（連線中），之後換資料夾只再讀一次（讀取中）；換了一台、離開這一頁、那一台開始送或測，就關掉那一條。
     /// 列不出（UltraVNC 回讀不到）連線留著；連不上、斷線、密碼不對就關掉，重新整理時再連。讀到的每一項交給 vw_vncscp 排先後、寫成字。</remarks>
     /// <param name="id">那一台的編號；0 是正在看的那一台</param>
@@ -674,13 +723,12 @@ public class VncscpLogic(VncscpStore store, ISecrets secrets, IArchiveReader arc
     /// <param name="changed">開始連線、開始讀取時叫一次，畫面重讀主畫面</param>
     public async Task<Answer> Browse(int id, string? dir, Action changed)
     {
-        // 那一台現在的樣子與它現在的遠端路徑能不能當起點
-        // 哪一台：給了就是它；沒給是正在看的那一台，還沒看過是第一台勾選的（沒勾就第一台）
-        var all = id > 0 || peek is not null ? [] : store.QueryItems([.. picked], string.Empty, string.Empty, null, null, new ArchiveRead { Name = $"archive.{Records}" }).Where(row => row.type == "machine").ToList();
-        var which = id > 0 ? id : peek?.machine ?? all.Where(row => row.picked == true).Concat(all).Select(row => row.id ?? 0).FirstOrDefault();
-        var held = store.QueryItem([.. picked], [which]).Where(row => row.type == "machine").ToList();
-        var remote = held.Select(row => $"{row.remote_path}").FirstOrDefault() ?? string.Empty;
-        var start = store.QueryItem([.. picked], [], new Ask { path = remote }).Single(row => row.type == "summary");
+        // 哪一台：給了就是它，沒給是正在看的那一台；還沒看過是第一台勾選的（沒勾就第一台，vw_vncscp 寫好的）
+        var first = id > 0 || peek is not null ? 0 : store.QueryItem(new Ask { picked = [.. picked], ids = [] }).Single(row => row.type == "summary").browse_first ?? 0;
+        var which = id > 0 ? id : peek?.machine ?? first;
+
+        // 那一台現在的樣子：連哪裡、從哪一個資料夾開始（vw_vncscp 寫好的）
+        var held = store.QueryItem(new Ask { picked = [.. picked], ids = [which] }).Where(row => row.type == "machine").ToList();
 
         // 看不了的原因
         var faults = new[]
@@ -700,16 +748,16 @@ public class VncscpLogic(VncscpStore store, ISecrets secrets, IArchiveReader arc
 
         // 換了一台：關掉前一台的那一條連線；要看的資料夾
         var machine = held[0];
-        new[] { peek }.OfType<Peek>().Where(one => one.machine != which).ToList().ForEach(one => one.Drop());
+        if (peek is not null && peek.machine != which) peek.Drop();
         peek = peek?.machine == which ? peek : new Peek { machine = which };
         var now = peek;
-        now.dir = dir ?? (remote.Length > 0 && $"{start.path_fault}".Length == 0 ? remote.TrimEnd('\\') + "\\" : string.Empty);
+        now.dir = dir ?? $"{machine.start_dir}";
         now.phase = now.session is null ? "connect" : "list";
         (now.outcome, now.step, now.detail, now.reply, now.made) = (null, null, null, null, string.Empty);
         now.entries = [];
         changed();
 
-        // 連上、登入、打開檔案傳輸（還沒開著時），讀那一個資料夾
+        // 連上、登入、打開檔案傳輸（還沒開著時），讀那一個資料夾；連不上、斷線、密碼不對就關掉那一條
         try
         {
             if (now.session is null)
@@ -732,19 +780,21 @@ public class VncscpLogic(VncscpStore store, ISecrets secrets, IArchiveReader arc
         catch (Rfb.Fault fault)
         {
             (now.phase, now.outcome, now.step, now.detail, now.reply) = ("fail", fault.Outcome, fault.Step, fault.Detail, fault.Reply);
-            new[] { now }.Where(one => fault.Outcome != "list").ToList().ForEach(one => one.Drop());
+            if (fault.Outcome != "list") now.Drop();
         }
         catch (Exception error)
         {
+            // 其他錯（例：保險箱解不開）：照原文寫在橫幅、記進日誌
             (now.phase, now.outcome, now.step, now.detail, now.reply) = ("fail", "error", null, error.Message, error.Message);
             now.Drop();
         }
 
-        var said = string.Join(" · ", new[] { now.outcome, now.detail, now.reply }.OfType<string>());
+        // 看不了的事實（哪一台、哪一個資料夾、機台回了什麼），vw_vncscp 寫好的
+        var said = now.phase == "ready" ? null : store.QueryItem(new Ask { picked = [.. picked], ids = [], browse = now.Json(false, string.Empty, false) }).FirstOrDefault(row => row.type == "browse");
 
         return now.phase == "ready"
             ? new Answer { kind = "success", message = $"{now.entries.Count}" }
-            : new Answer { kind = "error", message = said, reason = $"{machine.title}（{machine.address}）{now.dir}：{said}" };
+            : new Answer { kind = "error", message = $"{now.outcome}", reason = $"{said?.browse_log}" };
     }
 
     /// <summary>新增資料夾：名稱檢查過（vw_vncscp 照讀到的每一項查）才請機台建；建好直接進到那個資料夾；機台建不出就照實寫收到的回覆</summary>
@@ -753,13 +803,13 @@ public class VncscpLogic(VncscpStore store, ISecrets secrets, IArchiveReader arc
     public async Task<Answer> MakeDir(string name, Action changed)
     {
         // 這個名稱能不能建
-        var look = store.QueryItem([.. picked], [], new Ask { browse = Json(peek, true, name, true) }).FirstOrDefault(row => row.type == "browse");
+        var look = store.QueryItem(new Ask { picked = [.. picked], ids = [], browse = peek?.Json(true, name, true), mode = batch.mode, running = [.. running.Keys] }).FirstOrDefault(row => row.type == "browse");
 
         // 建不成的原因
         var faults = new[]
             {
                 (Fault: peek?.phase != "ready" || peek.session is null, Text: "還沒讀到這個資料夾"),
-                (Fault: $"{look?.name_fault}".Length > 0, Text: $"{look?.name_fault}"),
+                (Fault: look?.name_fault is { Length: > 0 }, Text: $"{look?.name_fault}"),
             }
             .Where(one => one.Fault)
             .Select(one => one.Text)
@@ -770,7 +820,7 @@ public class VncscpLogic(VncscpStore store, ISecrets secrets, IArchiveReader arc
             return new Answer { kind = "error", message = faults[0], reason = faults[0] };
         }
 
-        // 請機台建；建不出照實記下它回的
+        // 請機台建；建不出照實記下它回的（UltraVNC 只回建不出，連線留著；其他錯關掉那一條）
         var now = peek!;
         var made = name.Trim();
 
@@ -781,75 +831,98 @@ public class VncscpLogic(VncscpStore store, ISecrets secrets, IArchiveReader arc
         catch (Rfb.Fault fault)
         {
             (now.phase, now.outcome, now.step, now.detail, now.reply, now.made) = ("fail", fault.Outcome, fault.Step, fault.Detail, fault.Reply, made);
-            new[] { now }.Where(one => fault.Outcome != "mkdir").ToList().ForEach(one => one.Drop());
+            if (fault.Outcome != "mkdir") now.Drop();
 
-            return new Answer { kind = "error", message = fault.Outcome, reason = $"{now.dir}{made}：{fault.Outcome} · {fault.Reply}" };
+            var said = store.QueryItem(new Ask { picked = [.. picked], ids = [], browse = now.Json(false, string.Empty, false) }).FirstOrDefault(row => row.type == "browse");
+
+            return new Answer { kind = "error", message = fault.Outcome, reason = $"{said?.browse_log}" };
         }
 
-        // 建好了：進到那個資料夾
-        return await Browse(now.machine, now.dir + made + "\\", changed);
+        // 建好了：進到那個資料夾，用同一條連線讀它
+        now.dir = now.dir + made + "\\";
+        now.phase = "list";
+        now.entries = [];
+        changed();
+
+        try
+        {
+            now.entries = await Rfb.List(now.session!, now.dir, now.cut.Token);
+            now.phase = "ready";
+        }
+        catch (OperationCanceledException)
+        {
+            now.phase = string.Empty;
+        }
+        catch (Rfb.Fault fault)
+        {
+            (now.phase, now.outcome, now.step, now.detail, now.reply) = ("fail", fault.Outcome, fault.Step, fault.Detail, fault.Reply);
+            if (fault.Outcome != "list") now.Drop();
+        }
+
+        // 讀不到的事實，vw_vncscp 寫好的
+        var read = now.phase == "ready" ? null : store.QueryItem(new Ask { picked = [.. picked], ids = [], browse = now.Json(false, string.Empty, false) }).FirstOrDefault(row => row.type == "browse");
+
+        return now.phase == "ready"
+            ? new Answer { kind = "success", message = $"{now.entries.Count}" }
+            : new Answer { kind = "error", message = $"{now.outcome}", reason = $"{read?.browse_log}" };
     }
 
-    /// <summary>設成遠端路徑：把正在看的資料夾填進那一台的遠端路徑，跟在格子裡改一樣檢查</summary>
-    public Answer UseHere() =>
-        ChangePath(peek?.machine ?? 0, peek?.dir ?? string.Empty);
+    /// <summary>設成遠端路徑：把正在看的資料夾填進那一台的遠端路徑，跟在格子裡改一樣檢查；跟現在的不一樣才記一列 path</summary>
+    public Answer UseHere()
+    {
+        // 正在看的那一台、那一個資料夾，與這個寫法能不能存、跟現在的一不一樣（vw_vncscp 寫好的）
+        var id = peek?.machine ?? 0;
+        var path = peek?.dir ?? string.Empty;
+        var rows = store.QueryItem(new Ask { picked = [.. picked], ids = [id], path = path, path_machine = id });
+        var held = rows.Where(row => row.type == "machine").ToList();
+        var summary = rows.Single(row => row.type == "summary");
+        var free = !running.ContainsKey(id);
 
-    /// <summary>交給 vw_vncscp 的機台上的資料夾（vncscp.browse）：正在看的那一個、讀到哪一步、沒成功的事實、讀到的每一項，與新增資料夾那一格</summary>
-    /// <param name="shown">畫面上現在的那一份（新增資料夾那一格打的字）</param>
-    private string Peeked(Board shown) =>
-        Json(peek, shown.browse_adding, shown.browse_name, shown.browse_tried);
+        // 存不成的原因：寫法擋下（照 vncscp.vncscp_path_fault 的順序只寫第一條），那一句是 vw_vncscp 寫好的
+        var faults = new[]
+            {
+                (Fault: held.Count > 0 && free && summary.path_fault is not null, Text: $"{summary.path_note}"),
+            }
+            .Where(one => one.Fault)
+            .Select(one => one.Text)
+            .ToList();
 
-    /// <summary>機台上的資料夾寫成 vncscp.browse 的 JSON；還沒看過是空字串</summary>
-    private static string Json(Peek? now, bool adding, string name, bool tried) =>
-        now is null ? string.Empty : System.Text.Json.JsonSerializer.Serialize(new
-        {
-            machine = now.machine,
-            dir = now.dir,
-            phase = now.phase,
-            outcome = now.outcome,
-            step = now.step,
-            detail = now.detail,
-            reply = now.reply,
-            made = now.made,
-            adding,
-            name,
-            tried,
-            entries = now.entries.Select(one => new { name = one.Name, dir = one.Folder, drive = one.Drive, size = one.Size, mtime = one.Written?.ToString("o", CultureInfo.InvariantCulture) }),
-        });
+        // 跟現在的不一樣才記；那一台正在跑就不記
+        List<vncscp> changed = held.Count > 0 && free && faults.Count == 0 && summary.path_changed == true
+            ? [new vncscp { type = "path", machine_id = id, remote_path = summary.path_value }]
+            : [];
+
+        store.InsertVncscpList(changed);
+
+        return faults
+            .Take(1)
+            .Select(one => new Answer { kind = "error", message = one, path_id = id, path = path })
+            .DefaultIfEmpty(new Answer { kind = changed.Count > 0 ? "success" : "info", message = $"{summary.path_value}" })
+            .First();
+    }
 
     #endregion
 
     #region 基本 CRUD 操作
 
-    /// <summary>加入一台：IP 與 Port 都要填、Port 是 1 到 65535、同一個 IP:Port 不能有兩台；名稱沒填就是空值；密碼照資料庫給的編號鎖進保險箱；加入後勾選它</summary>
+    /// <summary>加入一台：IP 與 Port 都要填、Port 是 1 到 65535、同一個 IP:Port 不能有兩台（vw_vncscp 檢查）；名稱沒填就是空值；密碼照資料庫給的編號鎖進保險箱；加入後勾選它</summary>
     /// <remarks>錯的只回第一個，field 是要把游標放回去的那一格；加入了 field 是名稱那一格，好接著加下一台。</remarks>
     /// <param name="data">新增機台那一列打的字</param>
     public Answer Add(MachineInput data)
     {
-        // 每一台現在的樣子：同一個 IP:Port 不能有兩台
-        var rows = store.QueryItems([.. picked], string.Empty, string.Empty, null, null, new ArchiveRead { Name = $"archive.{Records}" });
-        var name = $"{data.name}".Trim();
-        var ip = $"{data.ip}".Trim();
-        var text = $"{data.port}".Trim();
-        var valid = int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var port) && port >= 1 && port <= 65535;
-        var same = rows.Where(row => row.type == "machine" && valid && row.address == $"{ip}:{port}").ToList();
+        // 打的字交給 vw_vncscp 檢查：去掉前後空白、Port 的寫法、同一個 IP:Port
+        var summary = store.QueryItem(new Ask { picked = [.. picked], ids = [], add = new AddAsk { id = 0, name = data.name, ip = data.ip, port = data.port } }).Single(row => row.type == "summary");
 
-        // 寫不成的原因，照順序；只回第一個
+        // 寫不成的原因（vw_vncscp 照順序寫好第一條）
         var faults = new[]
             {
-                (Fault: ip.Length == 0, Field: "ip", Text: "先填 IP，例如 192.168.10.23"),
-                (Fault: text.Length == 0, Field: "port", Text: "先填 Port，機台上 UltraVNC 用的那個，例如 5900"),
-                (Fault: text.Length > 0 && !valid, Field: "port", Text: $"Port「{text}」不能用：要是 1 到 65535 的數字"),
-                (Fault: same.Count > 0, Field: "ip", Text: $"{ip}:{port} 已經在清單裡{same.Where(row => row.name is not null).Select(row => $"（{row.name}）").FirstOrDefault()}"),
+                (Fault: summary.add_fault is not null, Field: $"{summary.add_field}", Text: $"{summary.add_fault}"),
             }
             .Where(one => one.Fault)
             .ToList();
 
         // 寫進去，密碼照資料庫給的編號鎖進保險箱，勾選它
-        var written = new[] { data }
-            .Where(_ => faults.Count == 0)
-            .Select(_ => new vncscp { type = "machine", name = name.Length > 0 ? name : null, ip = ip, port = port })
-            .ToList();
+        List<vncscp> written = faults.Count == 0 ? [new vncscp { type = "machine", name = summary.add_name, ip = summary.add_ip, port = summary.add_port }] : [];
 
         store.InsertVncscpList(written);
         written.ForEach(row =>
@@ -861,7 +934,7 @@ public class VncscpLogic(VncscpStore store, ISecrets secrets, IArchiveReader arc
         return faults
             .Take(1)
             .Select(one => new Answer { kind = "error", message = one.Text, field = one.Field, draft = data })
-            .DefaultIfEmpty(new Answer { kind = "success", message = name.Length > 0 ? $"已加入並勾選 {name}（{ip}:{port}）" : $"已加入並勾選 {ip}:{port}", field = "name", draft = new MachineInput() })
+            .DefaultIfEmpty(new Answer { kind = "success", message = $"{summary.add_done}", field = "name", draft = new MachineInput() })
             .First();
     }
 
@@ -870,12 +943,14 @@ public class VncscpLogic(VncscpStore store, ISecrets secrets, IArchiveReader arc
     public Answer Edit(int id)
     {
         // 那一台現在的樣子
-        var held = store.QueryItem([.. picked], [id]).Where(row => row.type == "machine").ToList();
+        var rows = store.QueryItem(new Ask { picked = [.. picked], ids = [id], mode = batch.mode });
+        var held = rows.Where(row => row.type == "machine").ToList();
+        var summary = rows.Single(row => row.type == "summary");
 
         // 開不了的原因
         var faults = new[]
             {
-                (Fault: batch.mode.Length > 0, Text: batch.mode == "send" ? "傳送中，完成或取消後才能改" : "測試連線中，完成或取消後才能改"),
+                (Fault: summary.lock_text is not null, Text: $"{summary.lock_text}"),
                 (Fault: held.Count == 0, Text: "找不到這一台，可能已經移除了"),
             }
             .Where(one => one.Fault)
@@ -900,46 +975,28 @@ public class VncscpLogic(VncscpStore store, ISecrets secrets, IArchiveReader arc
     /// <param name="data">新增機台那一列打的字</param>
     public Answer Save(int id, MachineInput data)
     {
-        // 每一台現在的樣子：同一個 IP:Port 不能有兩台
-        var rows = store.QueryItems([.. picked], string.Empty, string.Empty, null, null, new ArchiveRead { Name = $"archive.{Records}" });
-        var held = rows.Where(row => row.type == "machine" && row.id == id).ToList();
-        var name = $"{data.name}".Trim();
-        var ip = $"{data.ip}".Trim();
-        var text = $"{data.port}".Trim();
-        var valid = int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var port) && port >= 1 && port <= 65535;
-        var same = rows.Where(row => row.type == "machine" && row.id != id && valid && row.address == $"{ip}:{port}").ToList();
-        var secret = secrets.Secret($"machine:{id}");
+        // 打的字交給 vw_vncscp 檢查：正在送或測、找不到這一台、去掉前後空白、Port 的寫法、同一個 IP:Port、跟現在的一不一樣
+        var summary = store.QueryItem(new Ask { picked = [.. picked], ids = [id], mode = batch.mode, add = new AddAsk { id = id, name = data.name, ip = data.ip, port = data.port } }).Single(row => row.type == "summary");
 
-        // 寫不成的原因，照順序；只回第一個
+        // 寫不成的原因（vw_vncscp 照順序寫好第一條）
         var faults = new[]
             {
-                (Fault: batch.mode.Length > 0, Field: string.Empty, Text: batch.mode == "send" ? "傳送中，完成或取消後才能改" : "測試連線中，完成或取消後才能改"),
-                (Fault: held.Count == 0, Field: string.Empty, Text: "找不到這一台，可能已經移除了"),
-                (Fault: ip.Length == 0, Field: "ip", Text: "先填 IP，例如 192.168.10.23"),
-                (Fault: text.Length == 0, Field: "port", Text: "先填 Port，機台上 UltraVNC 用的那個，例如 5900"),
-                (Fault: text.Length > 0 && !valid, Field: "port", Text: $"Port「{text}」不能用：要是 1 到 65535 的數字"),
-                (Fault: same.Count > 0, Field: "ip", Text: $"{ip}:{port} 已經在清單裡{same.Where(row => row.name is not null).Select(row => $"（{row.name}）").FirstOrDefault()}"),
+                (Fault: summary.add_fault is not null, Field: $"{summary.add_field}", Text: $"{summary.add_fault}"),
             }
             .Where(one => one.Fault)
             .ToList();
 
-        // 有改的才記：名稱、IP、Port 一列 edit；密碼鎖進保險箱、記一列 secret
-        var chosen = held.Where(_ => faults.Count == 0).ToList();
-        var renamed = chosen
-            .Where(row => row.name != (name.Length > 0 ? name : null) || row.ip != ip || row.port != port)
-            .Select(_ => new vncscp { type = "edit", machine_id = id, name = name.Length > 0 ? name : null, ip = ip, port = port });
-        var rekeyed = chosen
-            .Where(_ => secret != $"{data.password}")
-            .Select(_ => new vncscp { type = "secret", machine_id = id })
-            .ToList();
+        // 有改的才記：名稱、IP、Port 一列 edit；密碼跟保險箱裡的不一樣就鎖進保險箱、記一列 secret
+        List<vncscp> renamed = faults.Count == 0 && summary.add_changed == true ? [new vncscp { type = "edit", machine_id = id, name = summary.add_name, ip = summary.add_ip, port = summary.add_port }] : [];
+        List<vncscp> rekeyed = faults.Count == 0 && secrets.Secret($"machine:{id}") != $"{data.password}" ? [new vncscp { type = "secret", machine_id = id }] : [];
 
         rekeyed.ForEach(_ => secrets.Keep($"machine:{id}", $"{data.password}"));
-        store.InsertVncscpList([.. renamed.Concat(rekeyed)]);
+        store.InsertVncscpList([.. renamed, .. rekeyed]);
 
         return faults
             .Take(1)
             .Select(one => new Answer { kind = "error", message = one.Text, field = one.Field, draft = data })
-            .DefaultIfEmpty(new Answer { kind = "success", message = name.Length > 0 ? name : $"{ip}:{port}", draft = new MachineInput() })
+            .DefaultIfEmpty(new Answer { kind = "success", message = $"{summary.add_title}", draft = new MachineInput() })
             .First();
     }
 
@@ -948,12 +1005,14 @@ public class VncscpLogic(VncscpStore store, ISecrets secrets, IArchiveReader arc
     public Answer AskRemove(int id)
     {
         // 那一台現在的樣子
-        var held = store.QueryItem([.. picked], [id]).Where(row => row.type == "machine").ToList();
+        var rows = store.QueryItem(new Ask { picked = [.. picked], ids = [id], mode = batch.mode });
+        var held = rows.Where(row => row.type == "machine").ToList();
+        var summary = rows.Single(row => row.type == "summary");
 
         // 移不了的原因
         var faults = new[]
             {
-                (Fault: batch.mode.Length > 0, Text: batch.mode == "send" ? "傳送中，完成或取消後才能改" : "測試連線中，完成或取消後才能改"),
+                (Fault: summary.lock_text is not null, Text: $"{summary.lock_text}"),
                 (Fault: held.Count == 0, Text: "找不到這一台，可能已經移除了"),
             }
             .Where(one => one.Fault)
@@ -972,12 +1031,14 @@ public class VncscpLogic(VncscpStore store, ISecrets secrets, IArchiveReader arc
     public Answer Remove(int id)
     {
         // 那一台現在的樣子
-        var held = store.QueryItem([.. picked], [id]).Where(row => row.type == "machine").ToList();
+        var rows = store.QueryItem(new Ask { picked = [.. picked], ids = [id], mode = batch.mode });
+        var held = rows.Where(row => row.type == "machine").ToList();
+        var summary = rows.Single(row => row.type == "summary");
 
         // 移不了的原因
         var faults = new[]
             {
-                (Fault: batch.mode.Length > 0, Text: batch.mode == "send" ? "傳送中，完成或取消後才能改" : "測試連線中，完成或取消後才能改"),
+                (Fault: summary.lock_text is not null, Text: $"{summary.lock_text}"),
                 (Fault: held.Count == 0, Text: "找不到這一台，可能已經移除了"),
             }
             .Where(one => one.Fault)
@@ -1003,33 +1064,32 @@ public class VncscpLogic(VncscpStore store, ISecrets secrets, IArchiveReader arc
     /// <param name="path">新的遠端路徑</param>
     public Answer ChangePath(int id, string path)
     {
-        // 那一台現在的樣子與這個寫法能不能存；正在跑的不能改
-        var value = path.Trim();
-        var rows = store.QueryItem([.. picked], [id], new Ask { path = value, path_machine = id });
-        var held = rows.Where(row => row.type == "machine" && !running.ContainsKey(id)).ToList();
+        // 那一台現在的樣子，與這個寫法能不能存、跟現在的一不一樣（vw_vncscp 寫好的）；正在跑的不能改
+        var rows = store.QueryItem(new Ask { picked = [.. picked], ids = [id], path = path, path_machine = id });
+        var held = rows.Where(row => row.type == "machine").ToList();
         var summary = rows.Single(row => row.type == "summary");
+        var free = !running.ContainsKey(id);
 
         // 存不成的原因：寫法擋下（照 vncscp.vncscp_path_fault 的順序只寫第一條），那一句是 vw_vncscp 寫好的
         var faults = new[]
             {
-                (Fault: held.Count > 0 && $"{summary.path_fault}".Length > 0, Text: $"{summary.path_note}"),
+                (Fault: held.Count > 0 && free && summary.path_fault is not null, Text: $"{summary.path_note}"),
             }
             .Where(one => one.Fault)
             .Select(one => one.Text)
             .ToList();
 
         // 跟現在的不一樣才記
-        var changed = held
-            .Where(row => faults.Count == 0 && row.remote_path != value)
-            .Select(_ => new vncscp { type = "path", machine_id = id, remote_path = value.Length > 0 ? value : null })
-            .ToList();
+        List<vncscp> changed = held.Count > 0 && free && faults.Count == 0 && summary.path_changed == true
+            ? [new vncscp { type = "path", machine_id = id, remote_path = summary.path_value }]
+            : [];
 
         store.InsertVncscpList(changed);
 
         return faults
             .Take(1)
             .Select(one => new Answer { kind = "error", message = one, path_id = id, path = path })
-            .DefaultIfEmpty(new Answer { kind = changed.Count > 0 ? "success" : "info", message = value })
+            .DefaultIfEmpty(new Answer { kind = changed.Count > 0 ? "success" : "info", message = $"{summary.path_value}" })
             .First();
     }
 
@@ -1063,21 +1123,78 @@ public class VncscpLogic(VncscpStore store, ISecrets secrets, IArchiveReader arc
         public void Refresh() => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(string.Empty));
     }
 
-    /// <summary>查 vw_vncscp 時交給它的畫面上的值</summary>
+    /// <summary>查 vw_vncscp 時交給它的畫面上的值（Store 寫成 JSON 放進 vncscp.ask）；欄名就是 JSON 的鍵</summary>
     public class Ask
     {
+        /// <summary>勾了的每一台的編號</summary>
+        public List<int> picked { get; set; } = [];
+
+        /// <summary>機台的搜尋字；空的是全部</summary>
+        [StringLength(200)]
+        public string query { get; set; } = string.Empty;
+
+        /// <summary>只要這幾台機台（不管搜尋）；null 是搜得到的每一台，空的是一台都不要</summary>
+        public List<int>? ids { get; set; }
+
+        /// <summary>最近送出與測試的搜尋字；空的是全部</summary>
+        [StringLength(200)]
+        public string word { get; set; } = string.Empty;
+
+        /// <summary>最近送出與測試從哪一天起（含，yyyy-MM-dd）；null 不限</summary>
+        public string? from { get; set; }
+
+        /// <summary>到哪一天（含，yyyy-MM-dd）；null 不限</summary>
+        public string? to { get; set; }
+
+        /// <summary>右邊選過的那一筆（send／test 的流水號）；0 是沒選</summary>
+        public int pick { get; set; }
+
         /// <summary>正在改的遠端路徑（擋下了的那一個、要存的那一個）；沒有是空的</summary>
         [StringLength(32767)]
         public string path { get; set; } = string.Empty;
 
-        /// <summary>那個遠端路徑是哪一台的；0 是不管哪一台</summary>
+        /// <summary>那個遠端路徑是哪一台的；0 是沒有</summary>
         public int path_machine { get; set; }
 
-        /// <summary>最近送出與測試選到的那一筆（send／test 的流水號）；0 是沒選</summary>
-        public int event_id { get; set; }
+        /// <summary>機台上的資料夾（<see cref="Peek.Json"/>）；沒在看是 null</summary>
+        public object? browse { get; set; }
 
-        /// <summary>機台上的資料夾（JSON）；沒在看是空的</summary>
-        public string browse { get; set; } = string.Empty;
+        /// <summary>正在做的事：空的、send、test</summary>
+        public string mode { get; set; } = string.Empty;
+
+        /// <summary>正在送或測的每一台</summary>
+        public List<int> running { get; set; } = [];
+
+        /// <summary>正在跑的那一批；沒在跑是 null</summary>
+        public Guid? run { get; set; }
+
+        /// <summary>新增機台那一列開著</summary>
+        public bool open { get; set; }
+
+        /// <summary>正在問要不要移除一台</summary>
+        public bool removing { get; set; }
+
+        /// <summary>新增機台那一列打的字（要檢查時才給）</summary>
+        public AddAsk? add { get; set; }
+    }
+
+    /// <summary>交給 vw_vncscp 檢查的新增機台那一列打的字</summary>
+    public class AddAsk
+    {
+        /// <summary>正在編輯的那一台；新增是 0</summary>
+        public int id { get; set; }
+
+        /// <summary>名稱那一格的字；長度照資料表欄位的定義</summary>
+        [StringLength(50)]
+        public string? name { get; set; }
+
+        /// <summary>IP 那一格的字；長度照資料表欄位的定義</summary>
+        [StringLength(45)]
+        public string? ip { get; set; }
+
+        /// <summary>Port 那一格的字</summary>
+        [StringLength(5)]
+        public string? port { get; set; }
     }
 
     /// <summary>機台上的資料夾正在看的那一個：不在資料庫裡，跟著 UltraVNC 讀到的走</summary>
@@ -1124,6 +1241,26 @@ public class VncscpLogic(VncscpStore store, ISecrets secrets, IArchiveReader arc
             session = null;
             cut = new CancellationTokenSource();
         }
+
+        /// <summary>交給 vw_vncscp 的樣子（ask.browse）：正在看的那一個、讀到哪一步、沒成功的事實、從 UltraVNC 讀到的每一項，與新增資料夾那一格</summary>
+        /// <param name="adding">新增資料夾那一列開著</param>
+        /// <param name="name">新增資料夾那一格打的字</param>
+        /// <param name="tried">按過建立</param>
+        public object Json(bool adding, string name, bool tried) => new
+        {
+            machine,
+            dir,
+            phase,
+            outcome,
+            step,
+            detail,
+            reply,
+            made,
+            adding,
+            name,
+            tried,
+            entries = entries.Select(one => new { name = one.Name, dir = one.Folder, drive = one.Drive, size = one.Size, mtime = one.Written?.ToString("o", CultureInfo.InvariantCulture) }),
+        };
     }
 
     /// <summary>最近送出與測試右邊選到的那一筆：結果整句、時間、機台、動作、內容、耗時、收到的回覆、可能的原因、每個檔</summary>
@@ -1201,6 +1338,9 @@ public class VncscpLogic(VncscpStore store, ISecrets secrets, IArchiveReader arc
 
         /// <summary>看哪一台</summary>
         public int look_machine { get; set; }
+
+        /// <summary>那一台怎麼認（記進日誌用）</summary>
+        public string look_title { get; set; } = string.Empty;
     }
 
     /// <summary>選到的那一次送出的一個檔</summary>
@@ -1385,7 +1525,7 @@ public class VncscpLogic(VncscpStore store, ISecrets secrets, IArchiveReader arc
         /// <summary>右邊選到的那一筆</summary>
         public PickView pick { get; set; } = new();
 
-        /// <summary>清單上選到的那一列</summary>
+        /// <summary>清單上選到的那一列：右邊那一筆（表格照 id 對回清單上的那一列）</summary>
         public LogRow? pick_row { get; set; }
 
         /// <summary>遠端路徑擋下的是哪一台；0 是沒有</summary>
@@ -1418,13 +1558,6 @@ public class VncscpLogic(VncscpStore store, ISecrets secrets, IArchiveReader arc
 
         /// <summary>按過建立（名稱不能建時紅字）</summary>
         public bool browse_tried { get; set; }
-
-        /// <summary>清單上選到的那一列照右邊那一筆</summary>
-        public Board Picked()
-        {
-            pick_row = log.FirstOrDefault(one => one.id == pick.id);
-            return this;
-        }
 
         /// <summary>機台的搜尋字；搜尋框綁著它</summary>
         [StringLength(200)]
@@ -1522,6 +1655,9 @@ public class VncscpLogic(VncscpStore store, ISecrets secrets, IArchiveReader arc
 
         /// <summary>符合搜尋與日期的送出與測試，新的在前</summary>
         public List<LogRow> log { get; set; } = [];
+
+        /// <summary>符合搜尋與日期的送出與測試有幾筆（分頁上的數字，vw_vncscp 數好的）</summary>
+        public int log_count { get; set; }
 
         /// <summary>日期範圍涵蓋到的封存（vw_archive 寫好的）：表格照它在工具列底下寫讀不到的月份、資料夾讀不到時最上面畫一條、選日期裡讀不到的月份不能點</summary>
         public ArchiveRead? archive { get; set; }
@@ -1623,7 +1759,7 @@ public class VncscpLogic(VncscpStore store, ISecrets secrets, IArchiveReader arc
         /// <summary>照位址排用的值</summary>
         public string addr_sort { get; set; } = string.Empty;
 
-        /// <summary>遠端路徑；表格裡打字就寫回這裡；長度照資料表欄位的定義</summary>
+        /// <summary>遠端路徑（擋下了是打的那一個）；表格裡打字就寫回這裡；長度照資料表欄位的定義</summary>
         [StringLength(32767)]
         public string remote_path { get => path; set { path = value; Refresh(); } }
 
@@ -1708,7 +1844,7 @@ public class VncscpLogic(VncscpStore store, ISecrets secrets, IArchiveReader arc
         public string? stop_tip => live is null ? null : stop_title;
     }
 
-    /// <summary>最近送出與測試的一列：vw_vncscp 的 event 列</summary>
+    /// <summary>最近送出與測試的一列：vw_vncscp 的 event 列（右邊那一筆是 pick 列）</summary>
     public class LogRow
     {
         /// <summary>send／test 那一列的編號</summary>
@@ -1742,7 +1878,7 @@ public class VncscpLogic(VncscpStore store, ISecrets secrets, IArchiveReader arc
         public string? note_ink { get; set; }
     }
 
-    /// <summary>一台正在送或測的那一件：不在資料庫裡，跟著 Rfb 的回報走；結束時寫成一列 send／test</summary>
+    /// <summary>一台正在送或測的那一件：不在資料庫裡，跟著 Rfb 的回報走；開始時寫一列 start，結束時寫成一列 send／test</summary>
     public class Live : Notify
     {
         /// <summary>send 或 test</summary>
@@ -1772,7 +1908,7 @@ public class VncscpLogic(VncscpStore store, ISecrets secrets, IArchiveReader arc
         /// <summary>這一台的取消：關掉它的連線</summary>
         public CancellationTokenSource cut { get; } = new();
 
-        /// <summary>結束了怎麼算進總進度：空的還在跑；ok 成功、fail 失敗、stop 取消</summary>
+        /// <summary>結束了沒：空的還在跑；ok 成功、fail 失敗、stop 取消（結束了的送了多少由 vw_vncscp 算，不再從這裡加）</summary>
         public string end { get; set; } = string.Empty;
 
         /// <summary>送了幾成 0～100</summary>
@@ -1788,32 +1924,35 @@ public class VncscpLogic(VncscpStore store, ISecrets secrets, IArchiveReader arc
             : string.Format(CultureInfo.InvariantCulture, "{0}% · {1:#,##0.0} / {2:#,##0.0} KB", Math.Floor(pct), sent / 1024.0, total / 1024.0);
     }
 
-    /// <summary>這一批：正在做什麼、送的時候這一批一共送了多少</summary>
+    /// <summary>這一批：正在做什麼、哪一批、送的時候這一批一共送了多少</summary>
+    /// <remarks>完成幾台、失敗與取消的台數、結束了的那幾台送了多少、一共要送多少、幾點送出，由 vw_vncscp 照這一批的 start、send／test 列算好（主畫面每查一次就換上）；
+    /// 這裡只把還在送的那幾台這一刻送到的位元組加上去，進度一動就重寫那一行，不必再查。</remarks>
     public class Batch : Notify
     {
         /// <summary>正在做的事：空的、send、test</summary>
         public string mode { get; set; } = string.Empty;
 
-        /// <summary>這一批開始的時刻（UTC）</summary>
-        public DateTime started { get; set; }
+        /// <summary>正在跑的那一批；沒在跑是 null</summary>
+        public Guid? run { get; set; }
 
-        /// <summary>每一台要送的位元組（同一份來源）</summary>
-        public long each { get; set; }
-
-        /// <summary>這一批的每一台：結束了也留著，分母不會少</summary>
+        /// <summary>這一批的每一台：結束了也留著（還在跑的照 <see cref="Live.end"/> 認）</summary>
         public List<Live> lives { get; set; } = [];
+
+        /// <summary>那一行的前半：完成 N/M 台 · 失敗 K 台 · 取消 J 台（vw_vncscp 的 run_text）</summary>
+        public string head { get; set; } = string.Empty;
+
+        /// <summary>結束了而且送成功的那幾台一共送了幾位元組（vw_vncscp 的 run_done）</summary>
+        public long done { get; set; }
+
+        /// <summary>一共要送多少 KB（vw_vncscp 的 run_total_kb）</summary>
+        public string total_kb { get; set; } = string.Empty;
+
+        /// <summary>那一行的後半：HH:mm 送出（vw_vncscp 的 run_at）</summary>
+        public string at { get; set; } = string.Empty;
 
         /// <summary>送的時候那一行：完成幾台／幾台、失敗與取消的台數、一共傳了多少／要傳多少、幾點送出的（寫死的時刻，不跳秒；花多久等每一台做完寫在最近送出與測試的耗時）</summary>
         public string text =>
-            string.Join(" · ", new[]
-                {
-                    string.Format(CultureInfo.InvariantCulture, "完成 {0}/{1} 台", lives.Count(one => one.end == "ok"), lives.Count),
-                    lives.Any(one => one.end == "fail") ? string.Format(CultureInfo.InvariantCulture, "失敗 {0} 台", lives.Count(one => one.end == "fail")) : string.Empty,
-                    lives.Any(one => one.end == "stop") ? string.Format(CultureInfo.InvariantCulture, "取消 {0} 台", lives.Count(one => one.end == "stop")) : string.Empty,
-                    string.Format(CultureInfo.InvariantCulture, "{0:#,##0.0} / {1:#,##0.0} KB", (lives.Count(one => one.end == "ok") * each + lives.Where(one => one.end.Length == 0).Sum(one => one.sent)) / 1024.0, each * lives.Count / 1024.0),
-                    string.Format(CultureInfo.InvariantCulture, "{0:HH:mm} 送出", started.ToLocalTime()),
-                }
-                .Where(one => one.Length > 0));
+            string.Format(CultureInfo.InvariantCulture, "{0} · {1:#,##0.0} / {2} KB · {3}", head, (done + lives.Where(one => one.end.Length == 0).Sum(one => one.sent)) / 1024.0, total_kb, at);
     }
 
     /// <summary>讀本機來源讀到的一個檔：VncscpStore 讀、這裡寫成 file 列</summary>
@@ -1877,7 +2016,7 @@ public class VncscpLogic(VncscpStore store, ISecrets secrets, IArchiveReader arc
         /// <summary>改遠端路徑擋下時打的字</summary>
         public string path { get; set; } = string.Empty;
 
-        /// <summary>送出、測試連線沒有全部成功時記進日誌的原因：幾台成功幾台失敗，接著每一台沒成功的機台、IP:Port、停在哪一步、哪個檔、機台回的或系統給的原文（vw_vncscp 的 batch_log）；其他動作是空的</summary>
+        /// <summary>送出、測試連線沒有全部成功時記進日誌的原因（vw_vncscp 的 batch_log）；瀏覽、新增資料夾沒成功時是哪一台、哪一個資料夾、機台回了什麼（browse_log）；其他動作是空的</summary>
         public string reason { get; set; } = string.Empty;
     }
 

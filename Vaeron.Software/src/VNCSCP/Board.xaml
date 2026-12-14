@@ -697,7 +697,7 @@
             <DockPanel LastChildFill="True">
                 <StackPanel DockPanel.Dock="Left" Orientation="Horizontal">
                     <RadioButton Style="{StaticResource Tab}" IsChecked="{Binding lower_log, Mode=OneWay}" Tag="log" Click="TabPicked">
-                        <TextBlock><Run Text="最近送出與測試 " /><Run Text="{Binding log.Count, Mode=OneWay}" FontFamily="{StaticResource MonoFont}" Foreground="{DynamicResource TextFaint}" /></TextBlock>
+                        <TextBlock><Run Text="最近送出與測試 " /><Run Text="{Binding log_count, Mode=OneWay}" FontFamily="{StaticResource MonoFont}" Foreground="{DynamicResource TextFaint}" /></TextBlock>
                     </RadioButton>
                     <RadioButton Style="{StaticResource Tab}" IsChecked="{Binding lower_files, Mode=OneWay}" Tag="files" Click="TabPicked">
                         <TextBlock><Run Text="要送的檔 " /><Run Text="{Binding file_count, Mode=OneWay}" FontFamily="{StaticResource MonoFont}" Foreground="{DynamicResource TextFaint}" /></TextBlock>

@@ -5,7 +5,6 @@ using System.Globalization;
 using System.IO;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using HelixStudio.Contract;
 using InSpecTool.Core;
 using InSpecTool.Store;
@@ -13,11 +12,11 @@ using Models.HelixStudio;
 
 namespace InSpecTool.Logic;
 
-/// <summary>InSpecTool 的邏輯：使用者的一個動作一支方法，查、做、寫回依序寫在裡面，最後交回那個畫面綁的整份 Model</summary>
-/// <remarks>查與寫交給 InspecStore，已封存的月份交給平台的封存（<see cref="IArchiveReader"/>），自己不碰資料庫、檔案，也不碰畫面。每一列 inspec 是一件發生過的事，這裡只新增；
-/// 欄位的先後、前三欄是料號批號壓合、量測程式符不符合、時間與秒數的字、歸檔路徑、備註、量測程式上方那一行、等著歸檔的是哪幾筆，都是 vw_inspec 從這些事算好的，這裡只把列攤成畫面綁的 Model。
+/// <summary>InSpecTool 的邏輯：使用者的一個動作一支方法，查、做、寫回依序寫在裡面；看的動作交回那個畫面綁的整份 Model，寫的動作交回 <see cref="Answer"/></summary>
+/// <remarks>查與寫交給 InspecStore，已封存的月份交給平台的封存（<see cref="IArchiveReader"/>），自己不碰資料庫、檔案，也不碰畫面。每一列 inspec 是一件發生過的事，這裡只新增。
+/// 判斷、篩選、計數、排序、字的寫法都在 vw_inspec：畫面上的值（打的條碼、每一格、搜尋的字、InSpec 問的提示、讀到的檔…）交給它，它算好要顯示的每一列與要記的每一件事（deed），這裡只照 type 挑出來、攤成畫面綁的 Model、照它寫。
 /// Model 的屬性名照 vw_inspec 的欄位名，畫面的 {Binding} 照 Model 的屬性名，中間不轉換。
-/// 資料庫碰不到的那幾步在這裡：InSpec 的行程、對話框（Windows 呼叫在 Core/Native）。標籤、標題、圖示與顏色是設計圖上固定的樣子，寫在 XAML。</remarks>
+/// 資料庫碰不到的那幾步在這裡：日期框的字看不看得懂（封存要日子）、InSpec 的行程與對話框（Windows 呼叫在 Core）。標籤、標題、圖示與顏色是設計圖上固定的樣子，寫在 XAML。</remarks>
 /// <param name="store">這支工具唯一碰資料庫與檔案的型別</param>
 /// <param name="archive">平台的封存：最近執行的日期範圍涵蓋到已封存的月份時，從它讀</param>
 public class InspecLogic(InspecStore store, IArchiveReader archive)
@@ -25,150 +24,131 @@ public class InspecLogic(InspecStore store, IArchiveReader archive)
     /// <summary>最近執行的日期框收的寫法：年-月-日或年/月/日，月、日可以是一位數</summary>
     private static readonly string[] Days = ["yyyy-M-d", "yyyy/M/d"];
 
-    /// <summary>設定這一節的每一項（照設定代碼，欄位結構是 fields）在哪一群底下：路徑 paths、條碼與結果 barcode、欄位結構 fields；照設計圖的版面</summary>
-    private static readonly Dictionary<string, string> Groups = new()
-    {
-        ["searchFolder"] = "paths",
-        ["logFolder"] = "paths",
-        ["backupFolder"] = "paths",
-        ["interval"] = "barcode",
-        ["showResult"] = "barcode",
-        ["fields"] = "fields",
-    };
-
     /// <summary>這一次執行在用的那一支 InSpec（開跑時開起來的，或已經開著、接上的那一個）：停止只關它；沒有在跑是 null</summary>
     private Process? running;
 
     #region 量測
 
-    /// <summary>量測頁顯示出來（第一次打開、切回這支工具）：上次開跑之後平台被關掉、沒有收尾的那幾次記下沒有收尾，InSpec 寫入的檔所在的資料夾要在，再照 vw_inspec 擺一次</summary>
-    /// <param name="typed">畫面上現在的那一份（打過的欄位值、最近執行的搜尋與日子留著）；第一次打開是 null，最近執行不限日子</param>
-    public MeasureModel Measure(MeasureModel? typed)
+    /// <summary>量測頁打開（第一次打開、切回這支工具）：上次開跑之後平台被關掉、沒有收尾的那幾次記下沒有收尾，InSpec 寫入的檔所在的資料夾要在</summary>
+    public Answer Open()
     {
-        // 還沒收尾的那幾次：正在跑時不會擺這一頁，所以留著的都是上次開跑之後平台被關掉
-        store.InsertInspecList([.. store.QueryItems(string.Empty, string.Empty, string.Empty, null, null, null)
-            .Where(row => row.type == "open")
-            .Select(row => new inspec { type = "lost", ref_id = row.id })]);
+        // 這一刻的樣子：還沒收尾的那幾次、InSpec 寫入的檔
+        var rows = store.QueryItem(new AskItem());
+
+        // 還沒收尾的那幾次：正在跑時不會打開這一頁，所以留著的都是上次開跑之後平台被關掉，記下沒有收尾
+        store.InsertInspecList([.. rows.Where(row => row.type == "open").Select(row => new inspec { type = "lost", ref_id = row.id })]);
 
         // InSpec 寫入的檔所在的資料夾要在，才看得到它寫入
-        var held = store.QueryItem(0, string.Empty).Where(row => row.type == "setting").ToList();
-        store.InsertInputFolder($"{held.FirstOrDefault(row => row.setting_key == "inputFile")?.path}".Trim());
+        store.InsertInputFolder($"{rows.First(row => row.type == "state").input_file}");
 
-        return Page(typed ?? new MeasureModel());
+        return new Answer { kind = "success" };
     }
 
-    /// <summary>照 vw_inspec 擺一次量測頁：每一項設定、左邊每一個欄位（打過的值照畫面上的帶回去）、符合料號的量測程式、看的那幾天裡的最近執行（涵蓋到已封存的月份就連封存檔一起讀）、等著歸檔的第一筆</summary>
-    /// <remarks>每一個動作做完都走這裡：讀的永遠是這一刻 vw_inspec 的樣子，設定改過的馬上就是新的。最近執行只在它會變的時候重讀（跑完、InSpec 寫入、歸檔、換了搜尋或日子），掃條碼、改欄位不重讀。</remarks>
-    /// <param name="typed">畫面上現在的那一份</param>
+    /// <summary>照 vw_inspec 擺一次量測頁：每一項設定、左邊每一個欄位、符合料號的量測程式與選中的那一支、看的那幾天裡的最近執行（涵蓋到已封存的月份就連封存檔一起讀）、等著歸檔的第一筆；跑完的那一次寫在清單上方、照要不要蓋上來給結果</summary>
+    /// <remarks>每一個動作做完都走這裡：讀的永遠是這一刻 vw_inspec 的樣子，設定改過的馬上就是新的。最近執行只在它會變的時候重讀（打開、跑完、InSpec 寫入、歸檔、換了搜尋或日子），掃條碼、改欄位不重讀。
+    /// how 決定左邊每一格與條碼怎麼來：空字串照畫面；barcode 照條碼框的字填欄位（含 _ 擋下，第一欄料號整理過）；fields 條碼跟著每一格的值（格子不重畫，點下一格一次就進得去）；scan 剛掃完。
+    /// 照條碼、欄位、掃完重找時，清單上只有一支才選好；照畫面時選著的那一支還在就留著。</remarks>
+    /// <param name="typed">畫面上現在的那一份；第一次打開是 null</param>
+    /// <param name="how">空字串、barcode、fields、scan</param>
+    /// <param name="barcode">條碼框換成的字（清除是空字串）；null 照畫面上的</param>
     /// <param name="recent">重讀最近執行；false 時最近執行照畫面上的那一份</param>
-    public MeasureModel Page(MeasureModel typed, bool recent = true)
+    /// <param name="ran">跑完的那一次（執行交回的）；不是跑完是 null</param>
+    public MeasureModel Page(MeasureModel? typed, string how, string? barcode, bool recent, Answer? ran)
     {
-        // 用哪幾個字找量測程式：第一個欄位（料號）打的字轉大寫，與整理過的（最後一個 - 之後只留開頭的連續字母，AB1-C45 → AB1-C）
-        var upper = typed.fields.Take(1).Select(one => one.value.Trim().ToUpperInvariant()).FirstOrDefault() ?? string.Empty;
-        var dash = upper.LastIndexOf('-');
-        var letters = dash < 0 ? string.Empty : new string(upper[(dash + 1)..].TakeWhile(char.IsLetter).ToArray());
-        var normal = letters.Length == 0 ? upper : upper[..(dash + 1)] + letters;
-        var tokens = new[] { upper, normal }.Where(one => one.Length > 0).Distinct().ToList();
+        var now = typed ?? new MeasureModel();
+
+        // 開不了的那一次（沒有編號）不重讀最近執行
+        var reread = recent && ran?.id != 0;
 
         // 最近執行的日子：看得懂才拿來篩，空的那一邊不限，看不懂的那一邊不篩（框標紅、寫原因是共用表格做的）
-        var start = new[] { typed.from.Trim() }.Where(one => DateOnly.TryParseExact(one, Days, CultureInfo.InvariantCulture, DateTimeStyles.None, out _)).Select(one => (DateOnly?)DateOnly.ParseExact(one, Days, CultureInfo.InvariantCulture)).FirstOrDefault();
-        var end = new[] { typed.to.Trim() }.Where(one => DateOnly.TryParseExact(one, Days, CultureInfo.InvariantCulture, DateTimeStyles.None, out _)).Select(one => (DateOnly?)DateOnly.ParseExact(one, Days, CultureInfo.InvariantCulture)).FirstOrDefault();
+        DateOnly? start = DateOnly.TryParseExact(now.from.Trim(), Days, CultureInfo.InvariantCulture, DateTimeStyles.None, out var first) ? first : null;
+        DateOnly? end = DateOnly.TryParseExact(now.to.Trim(), Days, CultureInfo.InvariantCulture, DateTimeStyles.None, out var last) ? last : null;
 
         // 日期範圍涵蓋到的封存月份：讀得到的檔讀出來交給資料庫，讀不到的月份交給共用表格照實寫；不重讀最近執行就不讀
-        var archived = recent ? archive.Read("inspec", start, end) : null;
+        var archived = reread ? archive.Read("inspec", start, end) : null;
 
-        // 這一刻的每一項設定、欄位、符合的量測程式、最近執行與等著歸檔的
-        var rows = store.QueryItems(tokens.ElementAtOrDefault(0) ?? string.Empty, tokens.ElementAtOrDefault(1) ?? string.Empty, typed.keyword.Trim(),
-            start?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), end?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), archived);
-        var setting = rows.Where(row => row.type == "setting").ToDictionary(row => $"{row.setting_key}");
-        var programs = rows.Where(row => row.type == "program")
-            .Select(row => new ProgramItem { id = row.id ?? 0, program_name = $"{row.program_name}", path = $"{row.path}", folder = $"{row.folder}", changed_text = $"{row.changed_text}" })
-            .ToList();
+        // 這一刻 vw_inspec 照畫面上的值算好的每一列
+        var rows = store.QueryItems(new AskItem
+        {
+            values = now.fields,
+            mode = how,
+            barcode = barcode ?? now.barcode,
+            blocked = now.blocked,
+            selected = now.selected?.id,
+            recent = reread,
+            keyword = now.keyword,
+            from = start?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+            to = end?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+            id = ran?.id,
+        }, archived);
+        var state = rows.First(row => row.type == "state");
+        var fields = rows.Where(row => row.type == "field").ToList();
+        List<ProgramItem> programs = [.. rows.Where(row => row.type == "program")
+            .Select(row => new ProgramItem { id = row.id ?? 0, program_name = $"{row.program_name}", path = $"{row.path}", folder = $"{row.folder}", changed_text = $"{row.changed_text}" })];
+        var outcome = rows.FirstOrDefault(row => row.type == "run");
+        var result = rows.FirstOrDefault(row => row.type == "result");
 
-        var page = typed.Copy();
-        page.input_file = $"{setting.GetValueOrDefault("inputFile")?.path}".Trim();
-        page.search_folder = $"{setting.GetValueOrDefault("searchFolder")?.path}".Trim();
-        page.interval = (double)(setting.GetValueOrDefault("interval")?.number ?? 80);
-        page.left_width = (double)(setting.GetValueOrDefault("leftWidth")?.number ?? 380);
-        page.recent_layout = $"{setting.GetValueOrDefault("recentLayout")?.value}";
-        page.fields = [.. rows.Where(row => row.type == "field").Select(row => new FieldItem
+        // 攤成量測頁：設定、條碼、左邊每一格、最近執行的欄（每一個欄位一欄，共用表格照 path 一格一格往下取值）
+        var page = now.Copy();
+        page.input_file = $"{state.input_file}";
+        page.search_folder = $"{state.search_folder}";
+        page.interval = (double)(state.interval ?? 80);
+        page.left_width = (double)(state.left_width ?? 380);
+        page.recent_layout = $"{state.recent_layout}";
+        page.barcode = $"{state.barcode}";
+        page.blocked = state.blocked == true;
+        page.fields = how == "fields" ? now.fields : [.. fields.Select(row => new FieldItem
         {
             id = row.id ?? 0,
             name = $"{row.name}",
             prompt = $"{row.prompt}",
             mode = $"{row.mode}",
             editable = row.editable == true,
-            value = typed.fields.Where(one => one.id == row.id).Select(one => one.value).FirstOrDefault() ?? string.Empty,
+            value = $"{row.value}",
         })];
+        page.columns = [.. fields.Select(row => new ColumnItem { key = $"{row.key}", header = $"{row.name}", path = $"{row.path}" })];
 
-        // 最近執行的欄：時間、量測程式之後是每一個欄位（照欄位順序，跟著設定增減），共用表格照 path 一格一格往下取值
-        page.columns = [.. rows.Where(row => row.type == "field").Select((row, at) => new ColumnItem
-        {
-            key = $"field{row.id}",
-            header = $"{row.name}",
-            path = $"values.{string.Concat(Enumerable.Repeat("next.", at))}value",
-        })];
+        // 量測程式清單、選中的那一支（vw_inspec 給第幾支）、清單是空的為什麼、找的字
         page.programs = programs;
-        page.selected = programs.FirstOrDefault(one => one.id == typed.selected?.id) ?? (programs.Count == 1 ? programs[0] : null);
-        page.hint = tokens.Count == 0 ? "part" : programs.Count == 0 ? "none" : string.Empty;
-        page.tokens_text = string.Join("」或「", tokens);
-        page.archive = archived ?? typed.archive;
-        page.run_count = archived is null ? typed.run_count : rows.Where(row => row.type == "total").Select(row => row.run_count ?? 0).FirstOrDefault();
-        page.recent = archived is null ? typed.recent : [.. rows.Where(row => row.type == "run").Select(row => new RecentItem
+        page.selected = programs.ElementAtOrDefault(state.chosen_at ?? -1);
+        page.hint = $"{state.hint}";
+        page.tokens_text = $"{state.tokens_text}";
+        page.scanning = how != "scan" && now.scanning;
+
+        // 最近執行：重讀了才換；每一個欄位的值一格接一格（vw_inspec 串好的）
+        page.archive = archived ?? now.archive;
+        page.run_count = archived is null ? now.run_count : state.run_count ?? 0;
+        page.recent = archived is null ? now.recent : [.. rows.Where(row => row.type == "recent").Select(row => new RecentItem
         {
             id = row.id ?? 0,
             time_text = $"{row.time_text}",
             program_name = $"{row.program_name}",
-            values = (row.field_values ?? []).AsEnumerable().Reverse().Aggregate((ValueCell?)null, (next, one) => new ValueCell { value = one, next = next }),
+            values = JsonSerializer.Deserialize<ValueCell>(row.values ?? "null"),
             seconds_text = $"{row.seconds_text}",
             archive_mark = $"{row.archive_mark}",
             archive_ink = row.archive_ink,
         })];
-        page.pending = rows.Where(row => row.type == "pending").Select(row => row.id ?? 0).FirstOrDefault();
+        page.pending = state.pending ?? 0;
 
-        return page;
-    }
-
-    /// <summary>條碼停手（條碼解析間隔）後解析（barcode 是條碼框的字）、或改了一個欄位離開那一格（barcode 是 null）：條碼開頭的 | 去掉、含 _ 就擋下（每一欄清空），以 | 分段依序填入每一個欄位，第一欄（料號）整理過；
-    /// 改了欄位就是條碼跟著每一格的值；再照 vw_inspec 擺一次（量測程式照新的料號找，只有一支就選好）</summary>
-    /// <param name="typed">畫面上現在的那一份</param>
-    /// <param name="barcode">條碼框裡的字；改了欄位是 null</param>
-    public MeasureModel Fill(MeasureModel typed, string? barcode)
-    {
-        // 條碼：開頭的 | 去掉，含 _ 就擋下；改了欄位：每一格現在的值
-        var text = (barcode ?? string.Empty).Trim().TrimStart('|');
-        var blocked = barcode is not null && text.Contains('_');
-        string[] parts = barcode is null ? [.. typed.fields.Select(one => one.value)] : blocked || text.Length == 0 ? [] : [.. text.Split('|').Select(one => one.Trim())];
-        var given = typed.fields.Select((one, at) => at < parts.Length ? parts[at] : string.Empty).ToList();
-
-        // 掃進來的第一欄（料號）換成整理過的：轉大寫，最後一個 - 之後只留開頭的連續字母
-        var values = given.Select((one, at) =>
+        // 跑完：左邊可以改了；開不了的原因蓋在整頁上；跑了的那一次寫在清單上方，要蓋上來的給結果與問過的每一個提示
+        page.running = ran is null && now.running;
+        page.status = ran is null ? now.status : outcome is null ? null : new StatusItem { archived = outcome.archived == true, status_text = $"{outcome.status_text}" };
+        page.result = ran is null ? now.result : ran.id == 0 ? new RunItem { shown = true, title = ran.message } : result is null ? null : new RunItem
         {
-            var upper = one.ToUpperInvariant();
-            var dash = upper.LastIndexOf('-');
-            var letters = dash < 0 ? string.Empty : new string(upper[(dash + 1)..].TakeWhile(char.IsLetter).ToArray());
-            return barcode is not null && at == 0 && one.Length > 0 ? (letters.Length == 0 ? upper : upper[..(dash + 1)] + letters) : one;
-        }).ToList();
-
-        // 條碼跟著欄位：每一格的值依序以 | 接起來，後面沒填的不補 |，全空就是空的
-        var joined = string.Join("|", values.Select(one => one.Trim())).TrimEnd('|');
-        var filled = typed.Copy();
-        filled.barcode = barcode ?? (joined.Length == 0 ? string.Empty : $"|{joined}");
-        filled.blocked = blocked;
-        filled.selected = null;
-        filled.fields = [.. typed.fields.Select((one, at) => one.With(values[at]))];
-
-        // 改了欄位：欄位格子就是畫面上那幾格，不重畫，點下一格一次就進得去
-        var page = Page(filled, false);
-        page.fields = barcode is null ? typed.fields : page.fields;
+            ran = true,
+            shown = true,
+            archived = result.archived == true,
+            title = $"{result.title}",
+            elapsed_text = $"{result.elapsed_text}",
+            archive_text = $"{result.archive_text}",
+            started_text = $"{result.started_text}",
+            note = result.note,
+            aborted = result.aborted == true,
+            prompts = [.. rows.Where(row => row.type == "prompt").Select(row => new PromptItem { name = $"{row.name}", value_text = $"{row.value_text}" })],
+        };
 
         return page;
     }
-
-    /// <summary>清除：條碼與每一個欄位都清空，再照 vw_inspec 擺一次</summary>
-    /// <param name="typed">畫面上現在的那一份</param>
-    public MeasureModel Clear(MeasureModel typed) =>
-        Fill(typed, string.Empty);
 
     /// <summary>開始重新查找（打開量測頁、改了設定時也掃一次）：清單先寫查找中、不能再按重新查找</summary>
     /// <param name="typed">畫面上現在的那一份</param>
@@ -181,27 +161,29 @@ public class InspecLogic(InspecStore store, IArchiveReader archive)
         return scanning;
     }
 
-    /// <summary>重新查找：在背景掃搜尋資料夾，記下這一次掃到的新的或改過的量測程式與不見的，再照 vw_inspec 擺一次（照欄位現在的值找，只有一支就選好）</summary>
-    /// <param name="typed">畫面上現在的那一份</param>
-    public async Task<MeasureModel> Scan(MeasureModel typed)
+    /// <summary>重新查找：在背景掃搜尋資料夾，記下掃了一次、這一次掃到的新的或改過的量測程式與不見的（比對是 vw_inspec 做的）</summary>
+    public async Task<Answer> Scan()
     {
-        // 搜尋資料夾照這一刻的設定（設定頁剛改過也是新的）
-        var folder = store.QueryItem(0, string.Empty).Where(row => row.type == "setting" && row.setting_key == "searchFolder").Select(row => $"{row.path}".Trim()).FirstOrDefault() ?? string.Empty;
+        // 搜尋資料夾照這一刻的設定（設定頁剛改過也是新的），與要記的那一次 scan
+        var rows = store.QueryItem(new AskItem { save = "scan" });
+        var folder = $"{rows.First(row => row.type == "state").search_folder}";
+        List<inspec> scan = [.. rows.Where(row => row.type == "deed").Select(row => JsonSerializer.Deserialize<inspec>($"{row.deed}")!)];
 
         // 在背景掃，畫面不卡
-        var found = await Task.Run(() => store.ReadProgramList(folder));
+        var found = await Task.Run(() => store.QueryProgramList(folder));
 
-        // 掃了一次：整份交給資料庫，由它只記新的或改過的、不見的記下不見了
-        store.InsertScanList(folder, found);
+        // 記下掃了一次
+        store.InsertInspecList(scan);
 
-        var done = typed.Copy();
-        done.scanning = false;
-        done.selected = null;
+        // 掃到的整份交給 vw_inspec，照它列的記：新的或改過的記 program，不見的記 gone，都指向這一次 scan
+        store.InsertInspecList([.. store.QueryItem(new AskItem { save = "found", id = scan[0].id, files = found })
+            .Where(row => row.type == "deed")
+            .Select(row => JsonSerializer.Deserialize<inspec>($"{row.deed}")!)]);
 
-        return Page(done);
+        return new Answer { kind = "success", id = scan[0].id };
     }
 
-    /// <summary>最近執行那張表的工具列換了搜尋或日子（打字、從日曆選了日子、清除搜尋），或封存資料夾連不到時按了重試：照它們再擺一次（封存也重讀）</summary>
+    /// <summary>最近執行那張表的工具列換了搜尋或日子（打字、從日曆選了日子、清除搜尋），或封存資料夾連不到時按了重試：記下工具列上的字（接著照它們再擺一次）</summary>
     /// <param name="typed">畫面上現在的那一份</param>
     /// <param name="keyword">搜尋框的字</param>
     /// <param name="from">開始日期框的字（原樣）</param>
@@ -213,19 +195,19 @@ public class InspecLogic(InspecStore store, IArchiveReader archive)
         asked.from = from;
         asked.to = to;
 
-        return Page(asked);
+        return asked;
     }
 
-    /// <summary>拖完中間的分隔、調了最近執行那張表：記下這一項改成什麼（下次打開照這樣），再照 vw_inspec 擺一次</summary>
-    /// <param name="typed">畫面上現在的那一份</param>
+    /// <summary>拖完中間的分隔、調了最近執行那張表：記下這一項改成什麼（下次打開照這樣）</summary>
     /// <param name="key">leftWidth（量測頁左欄寬）／recentLayout（最近執行那張表的版面）</param>
     /// <param name="number">新的數字；不是數字是 null</param>
     /// <param name="value">新的文字；不是文字是 null</param>
-    public MeasureModel Remember(MeasureModel typed, string key, decimal? number, string? value)
+    public Answer Remember(string key, decimal? number, string? value)
     {
+        // 記下這一項改成什麼
         store.InsertInspecList([new inspec { type = "setting", setting_key = key, number = number, value = value }]);
 
-        return Page(typed, false);
+        return new Answer { kind = "success", saved = [key] };
     }
 
     /// <summary>開始執行：左邊不能改、清單上選中的那一支寫執行中，上一次的結果拿掉</summary>
@@ -264,7 +246,7 @@ public class InspecLogic(InspecStore store, IArchiveReader archive)
         return confirmed;
     }
 
-    /// <summary>確認填入了：確認視窗拿掉</summary>
+    /// <summary>確認填入了、或按了停止：確認視窗拿掉</summary>
     /// <param name="typed">畫面上現在的那一份</param>
     public MeasureModel Asked(MeasureModel typed)
     {
@@ -274,179 +256,113 @@ public class InspecLogic(InspecStore store, IArchiveReader archive)
         return asked;
     }
 
-    /// <summary>執行量測（選中那一支的「執行」、點兩下、在清單上按 Enter）：先確認直接填的欄位都有值，記一次執行，開副本、自動填提示，InSpec 跑完讀回結果才歸檔；按了停止就不歸檔；
-    /// 再照 vw_inspec 擺一次，清單上方寫這一次的結果，照要不要蓋上來給這一次的結果</summary>
+    /// <summary>執行量測（選中那一支的「執行」、點兩下、在清單上按 Enter）：先確認開得了，記一次執行，開副本、自動填提示，InSpec 跑完讀回結果才歸檔；按了停止就不歸檔</summary>
+    /// <remarks>交回的 Answer：開不了是 error、原因（沒有編號）；跑了是這一次的編號，歸檔了是 success，沒有歸檔是 error 與量測程式上方那一行（vw_inspec 寫好的），記進日誌照它。</remarks>
     /// <param name="typed">按下執行那一刻畫面上的那一份</param>
     /// <param name="program">選的那一支量測程式</param>
     /// <param name="confirm">「先確認再填」時問操作員：欄位名稱、提示文字、條碼帶出來的值 → 確認後的值；按了停止是 null</param>
-    public async Task<MeasureModel> Run(MeasureModel typed, ProgramItem program, Func<string, string, string, string?> confirm)
+    public async Task<Answer> Run(MeasureModel typed, ProgramItem program, Func<string, string, string, string?> confirm)
     {
-        var fields = typed.fields;
-        var after = typed.Copy();
-        after.running = false;
+        // 這一次每一格的值另存一份：跑的途中改欄位不影響這一次
+        List<FieldItem> snapshot = [.. typed.fields.Select(one => one.With(one.value))];
 
-        // 開不了的原因：先說「直接填」卻空著的欄位，再說程式檔不在或是空程式
-        var content = store.ReadText(program.path) ?? string.Empty;
-        var missing = fields.Where(one => one.mode == "fill" && one.value.Trim().Length == 0).Select(one => one.name).ToList();
-        var faults = new[]
-            {
-                (Fault: missing.Count > 0, Text: $"請先填好 {string.Join("、", missing)}"),
-                (Fault: content.Length <= 2, Text: $"「{program.program_name}」不存在或是空的程式"),
-            }
-            .Where(one => one.Fault)
-            .Select(one => one.Text)
-            .ToList();
+        // 量測程式原檔的內容，與 InSpec 寫入的檔現在的內容（還沒記下來的，開跑清空那個檔之前先記下來）
+        var content = store.QueryText(program.path) ?? string.Empty;
+        var input = store.QueryInput(typed.input_file);
 
-        // 開不了就把原因蓋在整頁上
-        if (faults.Count > 0)
-        {
-            after.result = new RunItem { shown = true, title = faults[0] };
+        // vw_inspec 照畫面上的值算：開不了的原因、執行副本的內容、這一次每一格的值、InSpec 寫入的每一筆
+        var rows = store.QueryItem(new AskItem { values = snapshot, program = program.program_name, text = content, input = input.Content, window = Native.TitleOf("InSpec") });
+        var state = rows.First(row => row.type == "state");
 
-            return Page(after, false);
-        }
+        // 開不了（直接填的欄位空著、程式檔不在或是空程式）：原因交回，蓋在整頁上
+        if (state.fault is not null) return new Answer { kind = "error", message = state.fault };
 
-        // InSpec 寫進去、還沒記下來的先記下來，開跑清空那個檔時它才不會不見
-        Receive(typed, null);
+        // InSpec 寫進去、還沒記下來的每一筆記成 InSpec 自己寫入，帶著寫入當下每一格的值；記下來再清空那個檔
+        store.InsertInspecList([.. rows.Where(row => row.type == "block")
+            .Select(row => new inspec { type = "write", title = row.title, export = row.export, fields = state.fields, file_at = input.At })]);
+        if (state.blank == true) store.InsertBlankInput(typed.input_file);
 
-        // 記一次執行：這一次的欄位值另存一份，跑的途中改欄位不影響這一次
-        var snapshot = fields.Select(one => one.value.Trim()).ToList();
-        var run = new inspec
-        {
-            type = "run",
-            path = program.path,
-            fields = JsonSerializer.Serialize(fields.Select((one, at) => (one.name, Value: snapshot[at])).Aggregate(new Dictionary<string, string>(), (all, one) => { all[one.name] = one.Value; return all; })),
-        };
+        // 記一次執行，帶著這一次每一格的值
+        var run = new inspec { type = "run", path = program.path, fields = state.fields };
         store.InsertInspecList([run]);
 
-        // 執行副本放在 InSpec 寫入的檔旁邊（vw_inspec 取好名字）：自動匯出指到那個檔（跟操作員自己跑同一個出口）、打開、分隔、Unicode、CRLF；原檔不動
-        var copy = store.QueryItem(run.id, string.Empty).Where(row => row.type == "run").Select(row => $"{row.copy_path}").First();
-        var lines = Regex.Replace(content, "\r?\n", "\r\n");
-        var pointed = Regex.Replace(lines, "\\(AutoExpFile \"[^\"]*\"\\)", $"(AutoExpFile \"{typed.input_file}\")");
-        var enabled = Regex.Replace(pointed, "\\(AutoExpFileInf \\(\\(Enab \\d\\)", "(AutoExpFileInf ((Enab 1)");
-        var separated = Regex.Replace(enabled, "(\\(AutoExpFileInf \\(\\(Enab 1\\) \\(ReTm \\d\\) \\(Conf \\d\\) \\(FrmInf \\(\\()RunSep \\d\\)", "$1RunSep 1)");
-        var prepared = Regex.Replace(separated, "(\\(AutoExpFileInf \\(\\(Enab 1\\) \\(ReTm \\d\\) \\(Conf \\d\\) \\(FrmInf \\(\\(RunSep \\d\\) )\\(Unicode \\d\\)", "$1(Unicode 1)");
-        store.InsertCopy(copy, prepared, typed.input_file);
+        // 執行副本放在 InSpec 寫入的檔旁邊（vw_inspec 取好名字、改好內容：自動匯出指到那個檔、打開、分隔、Unicode、CRLF），並清空那個檔；原檔不動
+        var copy = $"{store.QueryItem(new AskItem { id = run.id }).First(row => row.type == "run").copy_path}";
+        store.InsertCopy(copy, $"{state.copy_text}", typed.input_file);
 
         // InSpec 裝在哪裡：讀它自己的安裝資訊，不寫死；找不到就記下沒有執行
         var home = Native.InstallFolder("InSpec", "iscmd.exe");
-        store.InsertInspecList([.. new[] { new inspec { type = "absent", ref_id = run.id } }.Where(_ => home.Length == 0)]);
+        if (home.Length == 0) store.InsertInspecList([new inspec { type = "absent", ref_id = run.id }]);
 
         if (home.Length > 0)
         {
-            // InSpec 沒開就開起來，等它能接受操作（Windows 通知，不輪詢）
+            // InSpec 沒開就開起來，記住這一次在用的就是它（iscmd 交給它跑、對話框只聽它、停止也只關它），等它能接受操作（Windows 通知，不輪詢）
             var inspec = Process.GetProcessesByName("InSpec").FirstOrDefault()
                          ?? Process.Start(new ProcessStartInfo(Path.Combine(home, "InSpec.exe")) { UseShellExecute = true, WorkingDirectory = home })!;
-
-            // 記住這一次在用的就是它：iscmd 交給它跑、對話框只聽它、等它結束，按了停止也只關它
             running = inspec;
             await Task.Run(() => inspec.WaitForInputIdle(60000));
 
             // 等 InSpec 開起來的時候按了停止：不再開跑
-            var halted = store.QueryItem(run.id, string.Empty).Any(row => row.type == "run" && row.stopped == true);
+            var halted = store.QueryItem(new AskItem { id = run.id }).First(row => row.type == "run").stopped == true;
 
-            // InSpec 有對話框出現就通知：提示文字跟哪一個欄位的提示相同（不分大小寫）就填那一欄這一次的值，其他對話框記下它說什麼
-            var handled = new HashSet<IntPtr>();
+            // 交給 iscmd 跑這一份副本：InSpec 有對話框出現就交過來，iscmd 跑完或 InSpec 不見就收
+            using var dialogs = new Dialogs(inspec, halted ? null : new ProcessStartInfo(Path.Combine(home, "iscmd.exe"), $"/run \"{copy}\"") { UseShellExecute = false, CreateNoWindow = true });
             var seen = new List<inspec>();
-            Native.WinEventProc shown = (hook, kind, hwnd, idObject, idChild, thread, time) =>
+            await foreach (var dialog in dialogs.Shown.ReadAllAsync())
             {
-                if (idObject != 0 || hwnd == IntPtr.Zero || Native.ClassOf(hwnd) != "#32770" || !handled.Add(hwnd)) return;
-
                 // 不是提示（沒有提示文字 1278）：多半是錯誤或警告，記下它說什麼
-                var label = Native.GetDlgItem(hwnd, 1278);
-                var words = label == IntPtr.Zero ? string.Join(" ", Native.Words(hwnd).Where(one => one.Length > 0)) : string.Empty;
-                seen.AddRange(new[] { new inspec { type = "alert", ref_id = run.id, message = words } }.Where(_ => words.Length > 0));
-                if (label == IntPtr.Zero) return;
+                var label = Native.GetDlgItem(dialog, 1278);
+                var words = label == IntPtr.Zero ? Native.Words(dialog) : string.Empty;
+                if (words.Length > 0) seen.Add(new inspec { type = "alert", ref_id = run.id, message = words });
+                if (label == IntPtr.Zero) continue;
 
-                // 提示文字相同的那一欄，與它這一次的值；「先確認再填」先讓操作員看一次、可以改；確認的時候按了停止就不填
+                // 提示文字相同（不分大小寫）的那一欄、它這一次的值、要不要先讓操作員確認（vw_inspec 對好的）
                 var ask = Native.TextOf(label).Trim();
-                var field = store.QueryItem(0, ask).Where(row => row.type == "field").Select(row => (Name: $"{row.name}", Mode: $"{row.mode}", At: (row.position ?? 0) - 1)).FirstOrDefault();
-                var given = field.Name is null ? string.Empty : snapshot.ElementAtOrDefault(field.At) ?? string.Empty;
-                var value = field.Mode == "confirm" && given.Length > 0 ? confirm(field.Name!, ask, given) : given;
-                if (value is null) return;
+                var match = store.QueryItem(new AskItem { prompt = ask, values = snapshot }).First(row => row.type == "match");
+
+                // 「先確認再填」先讓操作員看一次、可以改；確認的時候按了停止就不填
+                var value = match.confirm == true ? confirm($"{match.name}", ask, $"{match.value}") : $"{match.value}";
+                if (value is null) continue;
 
                 // 有值才填；問了什麼、填了什麼都記下來
-                new[] { value }.Where(one => one.Length > 0).ToList().ForEach(one => Native.Answer(hwnd, one));
+                if (value.Length > 0) Native.Answer(dialog, value);
                 seen.Add(new inspec { type = "prompt", ref_id = run.id, prompt = ask, value = value });
-            };
-            var hooks = new[] { Native.ObjectShow, Native.DialogStart }
-                .Where(_ => !halted)
-                .Select(kind => Native.SetWinEventHook(kind, kind, IntPtr.Zero, shown, (uint)inspec.Id, 0, 0))
-                .ToList();
-
-            // iscmd /run 不加 /nowait：它結束就是 InSpec 跑完；InSpec 在跑完之前就不見了（按了停止、被關掉或當掉），iscmd 會一直等，這時結束它。兩個都等 Windows 的結束通知
-            var ended = new TaskCompletionSource<bool>();
-            var go = new Process
-            {
-                StartInfo = new ProcessStartInfo(Path.Combine(home, "iscmd.exe"), $"/run \"{copy}\"") { UseShellExecute = false, CreateNoWindow = true },
-                EnableRaisingEvents = true,
-            };
-            go.Exited += (_, _) => ended.TrySetResult(true);
-            inspec.EnableRaisingEvents = true;
-            inspec.Exited += (_, _) => ended.TrySetResult(false);
-            new[] { go }.Where(_ => !halted).ToList().ForEach(one => one.Start());
-            new[] { inspec }.Where(one => halted || one.HasExited).ToList().ForEach(_ => ended.TrySetResult(false));
-            var finished = await ended.Task;
-            new[] { go }.Where(one => !halted && !finished && !one.HasExited).ToList().ForEach(one => one.Kill());
-
-            hooks.Where(one => one != IntPtr.Zero).ToList().ForEach(one => Native.UnhookWinEvent(one));
-            GC.KeepAlive(shown);
+            }
             running = null;
 
             // 問過的每一個提示、跳出的訊息，與跑完或中途不見
-            store.InsertInspecList([.. seen, new inspec { type = finished ? "finish" : "abort", ref_id = run.id, exit_code = finished ? go.ExitCode : null }]);
+            store.InsertInspecList([.. seen, new inspec { type = dialogs.Finished ? "finish" : "abort", ref_id = run.id, exit_code = dialogs.ExitCode }]);
         }
 
-        // InSpec 寫出的這一次結果讀回來，記在這一次底下
-        Receive(typed, run.id);
+        // InSpec 寫出的這一次結果讀回來（vw_inspec 照 :BEGIN、:END 切好），記在這一次底下，清空那個檔
+        var output = store.QueryInput(typed.input_file);
+        var back = store.QueryItem(new AskItem { values = typed.fields, input = output.Content, window = Native.TitleOf("InSpec") });
+        var written = back.First(row => row.type == "state");
+        store.InsertInspecList([.. back.Where(row => row.type == "block")
+            .Select(row => new inspec { type = "write", ref_id = run.id, title = row.title, export = row.export, fields = written.fields, file_at = output.At })]);
+        if (written.blank == true) store.InsertBlankInput(typed.input_file);
 
-        // 自動歸檔：vw_inspec 照料號、批號、壓合算好可以寫的檔（主要的在前、備份在後），寫進第一個找得到的，記下寫到哪裡；都找不到也記下來；按了停止不歸檔
-        var done = store.QueryItem(run.id, string.Empty).Where(row => row.type == "run" && row.write_id is not null && row.stopped != true).ToList();
-        var targets = done.SelectMany(row => row.targets ?? []).ToList();
-        var written = targets.Count > 0 ? store.InsertArchive(targets, done.Select(row => $"{row.export}").First()) : null;
-        store.InsertInspecList([.. done
-            .Where(_ => targets.Count > 0)
-            .Select(row => new inspec { type = written is null ? "miss" : "archive", ref_id = row.write_id, path = written })]);
+        // 自動歸檔：vw_inspec 照料號、批號、壓合算好可以寫的檔（主要的在前、備份在後），寫進第一個找得到的，記下寫到哪裡；都找不到也記下來；按了停止、沒寫出東西不歸檔
+        var done = store.QueryItem(new AskItem { id = run.id }).First(row => row.type == "run");
+        var archived = done.archiving == true ? store.InsertArchive(done.targets!, $"{done.export}") : null;
+        if (done.archiving == true) store.InsertInspecList([new inspec { type = archived is null ? "miss" : "archive", ref_id = done.write_id, path = archived }]);
 
-        // 這一次的結果：清單上方那一行，與要不要蓋上來（按了停止不蓋；沒歸檔一定蓋，歸檔了照「跑完顯示結果」）、問過的每一個提示
-        var rows = store.QueryItem(run.id, string.Empty);
-        var outcome = rows.Where(row => row.type == "run").First();
-        after.status = new StatusItem { archived = outcome.archived == true, status_text = $"{outcome.status_text}" };
-        after.result = new[] { outcome }
-            .Where(row => row.shown == true)
-            .Select(row => new RunItem
-            {
-                ran = true,
-                shown = true,
-                archived = row.archived == true,
-                title = $"{row.title}",
-                elapsed_text = $"{row.elapsed_text}",
-                archive_text = $"{row.archive_text}",
-                started_text = $"{row.started_text}",
-                note = row.note,
-                aborted = row.aborted == true,
-                prompts = [.. rows.Where(one => one.type == "prompt").Select(one => new PromptItem { name = $"{one.name}", value_text = $"{one.value_text}" })],
-            })
-            .FirstOrDefault();
+        // 這一次的結果：歸檔了沒有、量測程式上方那一行（vw_inspec 寫好的）
+        var outcome = store.QueryItem(new AskItem { id = run.id }).First(row => row.type == "run");
 
-        return Page(after);
+        return new Answer { kind = $"{outcome.kind}", message = $"{outcome.status_text}", id = run.id };
     }
 
-    /// <summary>停止（執行中那一列的「停止」、確認視窗的「停止」）：還沒收尾的那一次記下按了停止（不歸檔），關掉這一次執行在用的那一支 InSpec（這台電腦上其他的 InSpec 不動）；確認視窗拿掉。執行那一支看到它不見就收尾</summary>
-    /// <param name="typed">畫面上現在的那一份</param>
-    public MeasureModel Stop(MeasureModel typed)
+    /// <summary>停止（執行中那一列的「停止」、確認視窗的「停止」）：還沒收尾的那一次記下按了停止（不歸檔），關掉這一次執行在用的那一支 InSpec（這台電腦上其他的 InSpec 不動）。執行那一支看到它不見就收尾</summary>
+    public Answer Stop()
     {
         // 記下按了停止：還沒收尾的每一次
-        store.InsertInspecList([.. store.QueryItems(string.Empty, string.Empty, string.Empty, null, null, null)
-            .Where(row => row.type == "open")
-            .Select(row => new inspec { type = "stop", ref_id = row.id })]);
+        store.InsertInspecList([.. store.QueryItem(new AskItem()).Where(row => row.type == "open").Select(row => new inspec { type = "stop", ref_id = row.id })]);
 
         // 關掉這一次執行在用的那一支 InSpec：開跑時記住的那一個行程（不照名稱找，別的 InSpec 不會被關）；已經結束了就不用關
-        new[] { running }.OfType<Process>().Where(one => !one.HasExited).ToList().ForEach(one => one.Kill());
+        if (running is { HasExited: false }) running.Kill();
 
-        var stopped = typed.Copy();
-        stopped.confirm = null;
-
-        return stopped;
+        return new Answer { kind = "success" };
     }
 
     /// <summary>關掉這次的結果</summary>
@@ -456,46 +372,40 @@ public class InspecLogic(InspecStore store, IArchiveReader archive)
         var closed = typed.Copy();
         closed.result = null;
 
-        return Page(closed, false);
+        return closed;
     }
 
-    /// <summary>InSpec 寫入了（操作員自己用 InSpec 跑、平台關著時寫的，或 InSpecTool 跑完）：每一筆記成一件寫入，清空那個檔，再照 vw_inspec 擺一次（等著歸檔的第一筆在 pending）</summary>
-    /// <remarks>程式的自動匯出有開分隔時，InSpec 每跑一次前後各寫一行 :BEGIN、:END；照這兩行切成一次一筆，沒有就整段當一筆。
+    /// <summary>InSpec 寫入了（操作員自己用 InSpec 跑、平台關著時寫的）：每一筆記成一件 InSpec 自己寫入，清空那個檔</summary>
+    /// <remarks>程式的自動匯出有開分隔時，InSpec 每跑一次前後各寫一行 :BEGIN、:END；vw_inspec 照這兩行切成一次一筆，沒有就整段當一筆，有一筆寫了 :BEGIN 還沒寫 :END（InSpec 還在寫）就先不收。
     /// 每一筆的欄位值（內容裡的回答、開跑時的值、寫入當下左邊填的值）與它屬於哪一次執行，由 vw_inspec 算。</remarks>
     /// <param name="typed">畫面上現在的那一份（InSpec 寫入的檔、左邊每一格的值）</param>
-    /// <param name="runId">InSpecTool 跑完讀回來的那一次；InSpec 自己寫入是 null</param>
-    public MeasureModel Receive(MeasureModel typed, int? runId)
+    public Answer Receive(MeasureModel typed)
     {
         // InSpec 寫入的檔現在的內容；還不在或還是空的就沒有
-        var input = store.ReadInput(typed.input_file);
+        var input = store.QueryInput(typed.input_file);
 
-        // InSpec 開著的量測程式：標題列「InSpec 視窗版 - 檔名」第一個「 - 」之後就是檔名（檔名自己也可能有「 - 」）
-        var title = Process.GetProcessesByName("InSpec").Select(one => one.MainWindowTitle).FirstOrDefault(one => one.Length > 0) ?? string.Empty;
-        var name = title.Contains(" - ") ? title[(title.IndexOf(" - ", StringComparison.Ordinal) + 3)..].Trim() : string.Empty;
+        // vw_inspec 切好的每一筆，屬於標題列上開著的那一支量測程式；寫入當下左邊每一格的值
+        var rows = store.QueryItem(new AskItem { values = typed.fields, input = input.Content, window = Native.TitleOf("InSpec") });
+        var state = rows.First(row => row.type == "state");
 
-        // 切成一次一筆
-        var marked = Regex.Matches(input.Content, @"^:BEGIN\r?\n(.*?)^:END\r?$", RegexOptions.Singleline | RegexOptions.Multiline).Select(one => one.Groups[1].Value).ToList();
-        // 有一筆寫了 :BEGIN 還沒寫 :END（InSpec 還在寫）就等它寫完的那一次通知
-        var writing = Regex.Matches(input.Content, "^:BEGIN\r?$", RegexOptions.Multiline).Count > marked.Count;
-        List<string> blocks = input.Content.Trim().Length == 0 || writing ? [] : marked.Count > 0 ? marked : [input.Content];
+        // 每一筆記成一件寫入；記下來再清空那個檔，之後 InSpec 再寫、視窗或平台被關，這些都還在
+        store.InsertInspecList([.. rows.Where(row => row.type == "block")
+            .Select(row => new inspec { type = "write", title = row.title, export = row.export, fields = state.fields, file_at = input.At })]);
+        if (state.blank == true) store.InsertBlankInput(typed.input_file);
 
-        // 每一筆記成一件寫入，帶著寫入當下左邊每一格的值；記下來再清空那個檔，之後 InSpec 再寫、視窗或平台被關，這些都還在
-        var values = JsonSerializer.Serialize(typed.fields.Aggregate(new Dictionary<string, string>(), (all, one) => { all[one.name] = one.value.Trim(); return all; }));
-        store.InsertInspecList([.. blocks.Select(block => new inspec { type = "write", ref_id = runId, title = name.Length > 0 ? name : null, export = block, fields = values, file_at = input.At })]);
-        new[] { typed.input_file }.Where(_ => blocks.Count > 0).ToList().ForEach(store.InsertBlankInput);
-
-        return Page(typed);
+        return new Answer { kind = "success" };
     }
 
     #endregion
 
     #region 歸檔視窗
 
-    /// <summary>打開歸檔視窗、InSpec 又寫入了、歸檔了或不歸檔換下一筆：等著歸檔的第一筆（先寫入的在前）；換了一筆就換成它的路徑與料號，同一筆留著畫面上打的；沒有了 item 是 null</summary>
+    /// <summary>打開歸檔視窗、InSpec 又寫入了、不歸檔換下一筆：等著歸檔的第一筆（先寫入的在前）；換了一筆就換成它的路徑與料號，同一筆留著畫面上打的；沒有了 item 是 null</summary>
     /// <param name="typed">歸檔視窗上現在的那一份；剛打開、換下一筆是 null</param>
     public ManualModel Pending(ManualModel? typed)
     {
-        var item = store.QueryItems(string.Empty, string.Empty, string.Empty, null, null, null)
+        // 等著歸檔的第一筆
+        var item = store.QueryItem(new AskItem())
             .Where(row => row.type == "pending")
             .Select(row => new PendingItem
             {
@@ -508,6 +418,8 @@ public class InspecLogic(InspecStore store, IArchiveReader archive)
                 export = $"{row.export}",
             })
             .FirstOrDefault();
+
+        // 還是畫面上那一筆：打的路徑、料號留著
         var same = typed is not null && typed.item?.id == item?.id;
 
         return new ManualModel
@@ -526,11 +438,12 @@ public class InspecLogic(InspecStore store, IArchiveReader archive)
     /// <param name="typed">歸檔視窗上現在的那一份（料號框裡的字）</param>
     public ManualModel Part(ManualModel typed)
     {
-        var id = typed.item?.id ?? 0;
-        var draft = store.QueryItem(id, string.Empty, new inspec { type = "part", ref_id = id, value = typed.part.Trim() })
+        // 假如料號改成這樣，vw_inspec 算的路徑
+        var draft = store.QueryItem(new AskItem { item = typed.item?.id ?? 0, draft = "part", part = typed.part })
             .Where(row => row.type == "pending")
             .Select(row => $"{row.target}")
             .FirstOrDefault();
+
         var typedPart = typed.Copy();
         typedPart.answer = null;
         typedPart.target = typed.how == "auto" ? draft ?? typed.target : typed.target;
@@ -554,10 +467,9 @@ public class InspecLogic(InspecStore store, IArchiveReader archive)
     /// <param name="file">選的檔</param>
     public ManualModel Pick(ManualModel typed, string file)
     {
-        var id = typed.item?.id ?? 0;
-        var draft = store.QueryItem(id, string.Empty, new inspec { type = "pick", ref_id = id, path = file })
-            .Where(row => row.type == "pending")
-            .FirstOrDefault();
+        // 假如選了這個檔，vw_inspec 算的路徑與料號
+        var draft = store.QueryItem(new AskItem { item = typed.item?.id ?? 0, draft = "pick", target = file }).FirstOrDefault(row => row.type == "pending");
+
         var picked = typed.Copy();
         picked.how = "picked";
         picked.answer = null;
@@ -568,50 +480,79 @@ public class InspecLogic(InspecStore store, IArchiveReader archive)
     }
 
     /// <summary>歸檔到路徑（按鈕、在路徑或料號框按 Enter）：先記下操作員確認的事（選了哪一個檔或自己打的路徑、確認的料號），再附加到路徑那個檔，那個檔所在的磁碟或網路資料夾找不到、或有一層超過 255 字，
-    /// 就改存到備份輸出路徑底下同樣的相對路徑；記下寫到哪裡。寫不成回原因、留在這一筆；寫成了換下一筆，改存到備份的原因與存到哪裡寫出來，沒有下一筆時視窗留著讓人看到</summary>
+    /// 就改存到備份輸出路徑底下同樣的相對路徑；記下寫到哪裡</summary>
+    /// <remarks>交回的 Answer：寫不成是 error 與原因；寫成了是 success，message 是改存到備份的原因與存到哪裡（沒有是空字串），都是 vw_inspec 寫好的；id 是這一筆。</remarks>
     /// <param name="typed">歸檔視窗上現在的那一份（路徑、料號框裡的字與路徑怎麼來的）</param>
-    public ManualModel Export(ManualModel typed)
+    public Answer Export(ManualModel typed)
     {
         var id = typed.item?.id ?? 0;
 
-        // 操作員確認的事：選了檔或自己打了路徑，與確認的料號
-        store.InsertInspecList([.. new[]
-            {
-                new inspec { type = "pick", ref_id = id, path = typed.target.Trim() },
-                new inspec { type = "path", ref_id = id, path = typed.target.Trim() },
-            }
-            .Where(one => (one.type == "pick" && typed.how == "picked") || (one.type == "path" && typed.how == "typed")),
-            new inspec { type = "part", ref_id = id, value = typed.part.Trim() }]);
+        // 操作員確認的事（vw_inspec 照路徑怎麼來的列好）：選了檔或自己打了路徑，與確認的料號
+        store.InsertInspecList([.. store.QueryItem(new AskItem { item = id, save = "export", how = typed.how, target = typed.target, part = typed.part })
+            .Where(row => row.type == "deed")
+            .Select(row => JsonSerializer.Deserialize<inspec>($"{row.deed}")!)]);
 
         // 那一筆與 vw_inspec 算好可以寫的檔
-        var held = store.QueryItem(id, string.Empty).Where(row => row.type == "pending").ToList();
-        var targets = held.SelectMany(row => row.targets ?? []).ToList();
+        var held = store.QueryItem(new AskItem { item = id }).FirstOrDefault(row => row.type == "pending");
 
         // 寫進第一個找得到的，記下寫到哪裡；都找不到也記下來
-        var written = targets.Count > 0 ? store.InsertArchive(targets, held.Select(row => $"{row.export}").First()) : null;
-        store.InsertInspecList([.. held
-            .Where(_ => targets.Count > 0)
-            .Select(_ => new inspec { type = written is null ? "miss" : "archive", ref_id = id, path = written })]);
+        var written = held?.archiving == true ? store.InsertArchive(held.targets!, $"{held.export}") : null;
+        if (held?.archiving == true) store.InsertInspecList([new inspec { type = written is null ? "miss" : "archive", ref_id = id, path = written }]);
 
-        // 寫不成：原因（vw_inspec 寫好的）放在這一筆上
-        var fault = store.QueryItem(id, string.Empty).Where(row => row.type == "pending").Select(row => $"{row.fault}").FirstOrDefault() ?? string.Empty;
-        var failed = typed.Copy();
-        failed.answer = new Answer { kind = "error", message = fault };
+        // 寫不成：原因（vw_inspec 寫好的）
+        if (written is null) return new Answer { kind = "error", message = $"{store.QueryItem(new AskItem { item = id }).FirstOrDefault(row => row.type == "pending")?.fault}", id = id };
 
-        // 寫成了：改存到備份的原因與存到哪裡、現在還有幾筆等著歸檔（vw_inspec 寫好的）；有下一筆就換它，沒有了而且改存到備份，視窗留著、只剩關閉，標題下那一行寫待歸檔 0 筆
-        var after = store.QueryItem(id, string.Empty).Where(row => row.type == "run").Select(row => (Saved: $"{row.saved_note}", Count: row.pending_count ?? 0)).FirstOrDefault();
-        var saved = after.Saved ?? string.Empty;
-        var next = Pending(null);
-        next.saved = saved;
-        var stay = typed.Copy();
-        stay.item = new[] { typed.item }.OfType<PendingItem>()
-            .Select(one => new PendingItem { id = one.id, written_text = one.written_text, program_name = one.program_name, pending_count = after.Count, target = one.target, part = one.part, export = one.export })
+        // 寫成了：改存到備份的原因與存到哪裡（vw_inspec 寫好的）
+        var outcome = store.QueryItem(new AskItem { id = id }).First(row => row.type == "run");
+
+        return new Answer { kind = "success", message = $"{outcome.saved_note}", id = id };
+    }
+
+    /// <summary>按下歸檔之後：寫不成就留在這一筆、寫上原因；寫成了換下一筆，改存到備份的原因與存到哪裡寫出來，沒有下一筆而且改存到備份，視窗留著讓人看到、只剩關閉，標題下那一行寫待歸檔 0 筆</summary>
+    /// <param name="typed">歸檔視窗上現在的那一份</param>
+    /// <param name="answer">歸檔交回的</param>
+    public ManualModel Exported(ManualModel typed, Answer answer)
+    {
+        // 這一筆歸檔之後還有幾筆等著歸檔、要不要留著（vw_inspec 算好的），與等著歸檔的下一筆
+        var rows = store.QueryItem(new AskItem { id = answer.id });
+        var outcome = rows.FirstOrDefault(row => row.type == "run");
+        var next = rows.Where(row => row.type == "pending")
+            .Select(row => new PendingItem
+            {
+                id = row.id ?? 0,
+                written_text = $"{row.written_text}",
+                program_name = $"{row.program_name}",
+                pending_count = row.pending_count ?? 0,
+                target = $"{row.target}",
+                part = $"{row.part}",
+                export = $"{row.export}",
+            })
             .FirstOrDefault();
+
+        // 寫不成：原因放在這一筆上
+        var failed = typed.Copy();
+        failed.answer = new Answer { kind = answer.kind, message = answer.message };
+
+        // 沒有下一筆而且改存到備份：視窗留著，只剩關閉
+        var stay = typed.Copy();
+        stay.item = typed.item is null ? null : new PendingItem
+        {
+            id = typed.item.id,
+            written_text = typed.item.written_text,
+            program_name = typed.item.program_name,
+            pending_count = outcome?.pending_count ?? 0,
+            target = typed.item.target,
+            part = typed.item.part,
+            export = typed.item.export,
+        };
         stay.answer = null;
-        stay.saved = saved;
+        stay.saved = answer.message;
         stay.finished = true;
 
-        return written is null ? failed : next.item is null && saved.Length > 0 ? stay : next;
+        // 換下一筆（沒有了 item 是 null）
+        var moved = new ManualModel { item = next, target = next?.target ?? string.Empty, part = next?.part ?? string.Empty, saved = answer.message };
+
+        return answer.kind == "error" ? failed : outcome?.finished == true ? stay : moved;
     }
 
     /// <summary>複製內容：按鈕換成「已複製」，之後不會自己換回來</summary>
@@ -624,107 +565,94 @@ public class InspecLogic(InspecStore store, IArchiveReader archive)
         return copied;
     }
 
-    /// <summary>不歸檔：這一筆記下操作員不歸檔（留在最近執行裡，沒有歸檔），有下一筆就換下一筆，沒有 item 是 null</summary>
+    /// <summary>不歸檔：這一筆記下操作員不歸檔（留在最近執行裡，沒有歸檔）</summary>
     /// <param name="typed">歸檔視窗上現在的那一份</param>
-    public ManualModel Skip(ManualModel typed)
+    public Answer Skip(ManualModel typed)
     {
-        store.InsertInspecList([.. new[] { typed.item }.OfType<PendingItem>().Select(one => new inspec { type = "skip", ref_id = one.id })]);
+        // 記下這一筆不歸檔
+        if (typed.item is not null) store.InsertInspecList([new inspec { type = "skip", ref_id = typed.item.id }]);
 
-        return Pending(null);
+        return new Answer { kind = "success" };
     }
 
     #endregion
 
     #region 設定
 
-    /// <summary>設定這一節顯示出來：照 vw_inspec 擺一次每一項設定現在的值與欄位結構的每一列；這次打開還沒存過，每一列旁邊不寫已儲存</summary>
-    public SetupModel Setup()
+    /// <summary>照 vw_inspec 擺一次設定這一節：每一項設定現在的值、欄位結構的每一列；這次打開存過的那幾項旁邊寫已儲存</summary>
+    /// <remarks>改一項設定、改一個欄位時，欄位結構的每一列還是畫面上那幾列（不重畫，按 Tab 到下一格不會掉），只把存好的編號與能不能上下移（vw_inspec 給的）換上去；上下移、移除、鎖定前存完照 vw_inspec 重畫。</remarks>
+    /// <param name="typed">設定這一節現在的那一份；剛顯示出來是 null（這次打開還沒存過）</param>
+    /// <param name="answer">剛剛存的那一個動作交回的（存了哪幾項）；沒有是 null</param>
+    /// <param name="keep">欄位結構留著畫面上那幾列</param>
+    public SetupModel Setup(SetupModel? typed, Answer? answer, bool keep)
     {
-        var rows = store.QueryItem(0, string.Empty);
+        // 這一刻的每一項設定、每一個欄位，與畫面上每一列能不能上下移
+        var rows = store.QueryItem(new AskItem { rows = typed?.rows });
+        var marks = rows.Where(row => row.type == "row").ToList();
+
+        // 畫面上那幾列：能不能上下移照 vw_inspec（跟畫面上的先後一樣）
+        for (var at = 0; keep && at < marks.Count; at++)
+        {
+            typed!.rows[at].up_id = marks[at].up_id;
+            typed.rows[at].down_id = marks[at].down_id;
+        }
 
         return new SetupModel
         {
             settings = rows.Where(row => row.type == "setting").ToDictionary(
                 row => $"{row.setting_key}",
-                row => new SettingItem { setting_key = $"{row.setting_key}", enabled = row.enabled, number = row.number, path = $"{row.path}", saved_text = $"{row.saved_text}" }),
-            field_saved = rows.Where(row => row.type == "field").Select(row => $"{row.field_saved}").FirstOrDefault() ?? string.Empty,
-            rows = [.. rows
+                row => new SettingItem
+                {
+                    setting_key = $"{row.setting_key}",
+                    enabled = row.enabled,
+                    number = row.number,
+                    path = $"{row.path}",
+                    saved_text = $"{row.saved_text}",
+                    saved = answer?.saved.Contains($"{row.setting_key}") == true || typed?.settings.GetValueOrDefault($"{row.setting_key}")?.saved == true,
+                }),
+            field_saved = $"{rows.First(row => row.type == "state").field_saved}",
+            field_shown = typed?.field_shown == true || answer?.saved.Contains("fields") == true,
+            rows = keep ? typed!.rows : [.. rows
                 .Where(row => row.type == "field")
                 .Select(row => new RowItem { id = row.id ?? 0, position = row.position ?? 0, name = $"{row.name}", prompt = $"{row.prompt}", mode = $"{row.mode}", editable = row.editable == true, up_id = row.up_id, down_id = row.down_id })],
+            shown = typed?.shown ?? [],
+            found = typed?.found ?? 0,
         };
     }
 
-    /// <summary>平台設定的搜尋字換了（點進這一節、打字、清除搜尋）：跟平台那幾項一樣不分大小寫，每一項的名稱、說明、所在那一群的標題、現在的值有一個含這個字就算搜到；
-    /// 只留搜到的那幾項（那一群一項都沒留就連標題收起來），一項都沒搜到或沒打字就整頁留著；記下搜到幾項（沒打字是一共幾項）交回平台</summary>
-    /// <remarks>名稱、說明、群組標題是設計圖上固定的字，寫在 XAML（vw_inspec 沒有這些字），由畫面交進來；現在的值照這一份（vw_inspec 擺的值，路徑框裡還沒離開的字也算）。</remarks>
+    /// <summary>平台設定的搜尋字換了（點進這一節、打字、清除搜尋）：vw_inspec 照每一項的名稱、說明、所在那一群的標題、現在的值，不分大小寫算好每一項、每一群看不看得到與搜到幾項（沒打字是一共幾項）</summary>
+    /// <remarks>名稱、說明、群組標題是設計圖上固定的字，寫在 XAML（vw_inspec 沒有這些字），由畫面交進來；現在的值照這一份（路徑框裡還沒離開的字也算）。</remarks>
     /// <param name="typed">設定這一節現在的那一份</param>
     /// <param name="query">平台交來的搜尋字；空字串是不篩</param>
     /// <param name="words">畫面上每一項與每一群寫死的字，照設定代碼或群組代碼（例：searchFolder、paths）</param>
     public SetupModel Find(SetupModel typed, string query, IReadOnlyDictionary<string, string> words)
     {
-        // 每一項比對的字：這一項與它那一群寫死的字，加上現在的值（路徑、條碼解析間隔、每一個欄位的名稱與提示）
-        var word = query.Trim().ToLower();
-        var texts = Groups.ToDictionary(
-            one => one.Key,
-            one => string.Join(" ",
-                words.GetValueOrDefault(one.Key) ?? string.Empty,
-                words.GetValueOrDefault(one.Value) ?? string.Empty,
-                typed.settings.GetValueOrDefault(one.Key)?.path ?? string.Empty,
-                $"{typed.settings.GetValueOrDefault(one.Key)?.number}",
-                one.Key == "fields" ? string.Join(" ", typed.rows.Select(row => $"{row.name} {row.prompt}")) : string.Empty).ToLower());
+        // 每一項、每一群看不看得到，搜到幾項
+        var rows = store.QueryItem(new AskItem { query = query, words = words, settings = typed.settings, rows = typed.rows });
 
-        // 搜到的那幾項；一項都沒搜到（或沒打字）就整頁留著
-        var found = Groups.Keys.Where(key => word.Length > 0 && texts[key].Contains(word)).ToList();
-        var kept = found.Count > 0 ? found : [.. Groups.Keys];
-
-        // 每一項、每一群看不看得到；搜到幾項
         var filtered = typed.Copy();
-        filtered.shown = Groups.Keys.Concat(Groups.Values).Distinct().ToDictionary(key => key, key => kept.Contains(key) || kept.Any(one => Groups[one] == key));
-        filtered.found = word.Length == 0 ? Groups.Count : found.Count;
+        filtered.shown = rows.Where(row => row.type == "find").ToDictionary(row => $"{row.setting_key}", row => row.shown == true);
+        filtered.found = rows.First(row => row.type == "state").found ?? 0;
 
         return filtered;
     }
 
-    #endregion
-
-    #region 基本 CRUD 操作
-
-    /// <summary>改一項設定（路徑框離開、選了資料夾、選了條碼解析間隔、勾跑完顯示結果）：記下這一項改成畫面上的值，再照 vw_inspec 擺一次；這一項旁邊寫已儲存</summary>
+    /// <summary>改一項設定（路徑框離開、選了資料夾、選了條碼解析間隔、勾跑完顯示結果）：跟存著的不一樣（vw_inspec 比的）才記下這一項改成畫面上的值</summary>
     /// <param name="typed">設定這一節現在的那一份</param>
     /// <param name="key">哪一項</param>
     /// <param name="picked">從選資料夾視窗選的路徑；沒有選是 null，照畫面上的值</param>
-    public SetupModel Change(SetupModel typed, string key, string? picked)
+    public Answer Change(SetupModel typed, string key, string? picked)
     {
-        // 畫面上這一項的值（路徑、間隔或開關），與存著的值
+        // 畫面上這一項的值（路徑、間隔或開關）
         var now = typed.settings.GetValueOrDefault(key) ?? new SettingItem();
-        var path = (picked ?? now.path).Trim();
-        var held = store.QueryItem(0, string.Empty).Where(row => row.type == "setting" && row.setting_key == key).ToList();
 
-        // 跟存著的不一樣才存
-        var writes = new[]
-            {
-                new inspec
-                {
-                    type = "setting",
-                    setting_key = key,
-                    enabled = now.enabled,
-                    number = now.number,
-                    path = path.Length == 0 ? null : path,
-                },
-            }
-            .Where(one => !held.Any(row => $"{row.path}".Trim() == path && row.enabled == one.enabled && row.number == one.number))
+        // 跟存著的不一樣，vw_inspec 才列出要記的那一件
+        var deeds = store.QueryItem(new AskItem { save = "setting", setting = new SettingItem { setting_key = key, enabled = now.enabled, number = now.number, path = picked ?? now.path } })
+            .Where(row => row.type == "deed")
             .ToList();
-        store.InsertInspecList(writes);
+        store.InsertInspecList([.. deeds.Select(row => JsonSerializer.Deserialize<inspec>($"{row.deed}")!)]);
 
-        // 照 vw_inspec 再擺一次：這次打開存過的那幾項旁邊寫已儲存，欄位結構的每一列還是畫面上那幾列
-        var changed = Setup();
-        changed.settings.Values.ToList().ForEach(one => one.saved = (one.setting_key == key && writes.Count > 0) || typed.settings.GetValueOrDefault(one.setting_key)?.saved == true);
-        changed.field_shown = typed.field_shown;
-        changed.rows = typed.rows;
-        changed.shown = typed.shown;
-        changed.found = typed.found;
-
-        return changed;
+        return new Answer { kind = "success", saved = [.. deeds.Select(row => $"{row.saved_key}")] };
     }
 
     /// <summary>新增一個欄位：最下面多一列（還沒存，填了名稱離開才存）</summary>
@@ -737,144 +665,53 @@ public class InspecLogic(InspecStore store, IArchiveReader archive)
         return added;
     }
 
-    /// <summary>改了一個欄位（名稱、提示離開那一格，切了量測頁可改，換了填法）：整個欄位寫下來；新的排在最後，寫進去就有編號、上下移跟著 vw_inspec；名稱清空就是移除；再照 vw_inspec 擺一次，欄位結構旁邊寫已儲存</summary>
-    /// <remarks>欄位結構的每一列還是畫面上那幾列（不重畫，按 Tab 到下一格不會掉），只把 vw_inspec 給的編號與能不能上下移換上去。</remarks>
-    /// <param name="typed">設定這一節現在的那一份</param>
+    /// <summary>改了一個欄位（名稱、提示離開那一格，切了量測頁可改，換了填法）：整個欄位寫下來（vw_inspec 列好：新的排在最後，名稱清空就是移除）；寫進去的編號記回那一列</summary>
     /// <param name="row">改了的那一列</param>
-    public SetupModel Save(SetupModel typed, RowItem row)
+    public Answer Save(RowItem row)
     {
-        // 那一欄現在的樣子（新的一欄讀到每一欄，取排在最後要存的先後）
-        var held = store.QueryItem(row.id, string.Empty).Where(one => one.type == "field").ToList();
-        var name = row.name.Trim();
+        // vw_inspec 列好要記的：名稱有字就寫下整個欄位，名稱清空、而且已經存過就是移除
+        var deeds = store.QueryItem(new AskItem { save = "row", rows = [row] }).Where(one => one.type == "deed").ToList();
+        List<inspec> written = [.. deeds.Select(one => JsonSerializer.Deserialize<inspec>($"{one.deed}")!)];
+        store.InsertInspecList(written);
 
-        // 名稱有字就寫下整個欄位；名稱清空、而且已經存過，就是移除
-        var writes = new[]
-            {
-                new inspec
-                {
-                    type = "field",
-                    ref_id = row.id == 0 ? null : row.id,
-                    name = name,
-                    prompt = row.prompt.Trim(),
-                    mode = row.mode,
-                    editable = row.editable,
-                    sort = held.Select(one => row.id == 0 ? one.next_sort : one.sort).FirstOrDefault() ?? 1,
-                },
-            }
-            .Where(_ => name.Length > 0)
-            .Concat(new[] { new inspec { type = "drop", ref_id = row.id } }.Where(_ => name.Length == 0 && row.id != 0))
-            .ToList();
-        store.InsertInspecList(writes);
+        // 寫進去的那一欄的編號記回那一列；移除了就是還沒存過的新的一列
+        row.id = written.Where(one => one.type == "field").Select(one => one.ref_id ?? one.id).FirstOrDefault();
 
-        // 寫進去的那一欄的編號記回那一列；移除了就是還沒存過的新的一列；每一列能不能上下移照 vw_inspec
-        row.id = writes.Where(one => one.type == "field").Select(one => one.ref_id ?? one.id).FirstOrDefault();
-        var saved = Setup();
-        typed.rows.ForEach(one =>
-        {
-            var now = saved.rows.FirstOrDefault(each => each.id == one.id && one.id != 0);
-            one.up_id = now?.up_id;
-            one.down_id = now?.down_id;
-        });
-        saved.settings.Values.ToList().ForEach(one => one.saved = typed.settings.GetValueOrDefault(one.setting_key)?.saved == true);
-        saved.field_shown = typed.field_shown || writes.Count > 0;
-        saved.rows = typed.rows;
-        saved.shown = typed.shown;
-        saved.found = typed.found;
-
-        return saved;
+        return new Answer { kind = "success", id = row.id, saved = [.. deeds.Select(one => $"{one.saved_key}")] };
     }
 
-    /// <summary>上移或下移一個欄位：跟上面（或下面）那一欄換先後，兩欄都整個寫下來；條碼分段的順序跟著換；再照 vw_inspec 擺一次，欄位結構旁邊寫已儲存</summary>
-    /// <param name="typed">設定這一節現在的那一份</param>
+    /// <summary>上移或下移一個欄位：跟上面（或下面）那一欄換先後，兩欄都整個寫下來（vw_inspec 列好）；條碼分段的順序跟著換</summary>
     /// <param name="id">那一欄的編號</param>
     /// <param name="up">上移；false 是下移</param>
-    public SetupModel Move(SetupModel typed, int id, bool up)
+    public Answer Move(int id, bool up)
     {
-        // 那一欄與它旁邊那一欄（vw_inspec 認好的）
-        var held = store.QueryItem(id, string.Empty).Where(row => row.type == "field").ToList();
-        var other = held.Select(row => up ? row.up_id : row.down_id).FirstOrDefault() ?? 0;
-        var near = store.QueryItem(other, string.Empty).Where(row => row.type == "field" && other != 0).ToList();
+        // vw_inspec 列好的兩欄
+        var deeds = store.QueryItem(new AskItem { save = "move", move = id, up = up }).Where(row => row.type == "deed").ToList();
+        store.InsertInspecList([.. deeds.Select(row => JsonSerializer.Deserialize<inspec>($"{row.deed}")!)]);
 
-        // 兩欄互換先後
-        store.InsertInspecList([.. held.Concat(near).Where(_ => near.Count > 0).Select(row => new inspec
-        {
-            type = "field",
-            ref_id = row.id,
-            name = row.name,
-            prompt = row.prompt,
-            mode = row.mode,
-            editable = row.editable,
-            sort = (row.id == id ? near : held).Select(one => one.sort).First(),
-        })]);
-
-        var moved = Setup();
-        moved.settings.Values.ToList().ForEach(one => one.saved = typed.settings.GetValueOrDefault(one.setting_key)?.saved == true);
-        moved.field_shown = typed.field_shown || near.Count > 0;
-        moved.shown = typed.shown;
-        moved.found = typed.found;
-
-        return moved;
+        return new Answer { kind = "success", saved = [.. deeds.Select(row => $"{row.saved_key}")] };
     }
 
-    /// <summary>移除一個欄位：記下移除；條碼分段的順序跟著往前補；再照 vw_inspec 擺一次，欄位結構旁邊寫已儲存</summary>
-    /// <param name="typed">設定這一節現在的那一份</param>
-    /// <param name="id">那一欄的編號</param>
-    public SetupModel Drop(SetupModel typed, int id)
+    /// <summary>移除一個欄位：記下移除；條碼分段的順序跟著往前補</summary>
+    /// <param name="id">那一欄的編號；還沒存過的是 0，不用記</param>
+    public Answer Drop(int id)
     {
-        store.InsertInspecList([.. new[] { new inspec { type = "drop", ref_id = id } }.Where(_ => id != 0)]);
+        // vw_inspec 列好的移除
+        var deeds = store.QueryItem(new AskItem { save = "drop", drop = id }).Where(row => row.type == "deed").ToList();
+        store.InsertInspecList([.. deeds.Select(row => JsonSerializer.Deserialize<inspec>($"{row.deed}")!)]);
 
-        var dropped = Setup();
-        dropped.settings.Values.ToList().ForEach(one => one.saved = typed.settings.GetValueOrDefault(one.setting_key)?.saved == true);
-        dropped.field_shown = true;
-        dropped.shown = typed.shown;
-        dropped.found = typed.found;
-
-        return dropped;
+        return new Answer { kind = "success", saved = ["fields"] };
     }
 
-    /// <summary>時間到自動鎖定（或按了鎖定）之前：路徑框裡還沒離開的字、欄位名稱與提示還沒存的，照離開那一格時一樣存起來，再照 vw_inspec 擺一次</summary>
+    /// <summary>時間到自動鎖定（或按了鎖定）之前：路徑框裡還沒離開的字、欄位名稱與提示還沒存的，照離開那一格時一樣存起來（跟存著的不一樣的，vw_inspec 列好）</summary>
     /// <param name="typed">設定這一節現在的那一份</param>
-    public SetupModel Flush(SetupModel typed)
+    public Answer Flush(SetupModel typed)
     {
-        // 這一刻 vw_inspec 的設定與欄位
-        var rows = store.QueryItem(0, string.Empty);
-        var settings = rows.Where(row => row.type == "setting").ToDictionary(row => $"{row.setting_key}");
-        var fields = rows.Where(row => row.type == "field").ToList();
+        // vw_inspec 列好要記的：路徑跟存著的不一樣、欄位名稱或提示跟存著的不一樣（新的一列有名稱才算，名稱清空的是移除）
+        var deeds = store.QueryItem(new AskItem { save = "flush", settings = typed.settings, rows = typed.rows }).Where(row => row.type == "deed").ToList();
+        store.InsertInspecList([.. deeds.Select(row => JsonSerializer.Deserialize<inspec>($"{row.deed}")!)]);
 
-        // 路徑：畫面上的跟存著的不一樣
-        var paths = new[] { "searchFolder", "logFolder", "backupFolder" }
-            .Where(key => typed.settings.GetValueOrDefault(key)?.path.Trim() is { } path && path != $"{settings.GetValueOrDefault(key)?.path}".Trim())
-            .Select(key => new inspec { type = "setting", setting_key = key, path = typed.settings[key].path.Trim().Length == 0 ? null : typed.settings[key].path.Trim() })
-            .ToList();
-
-        // 欄位：名稱或提示跟存著的不一樣（新的一列有名稱才算），名稱清空的是移除
-        var next = fields.Select(row => row.next_sort).FirstOrDefault() ?? 1;
-        var edited = typed.rows
-            .Where(one => one.id == 0
-                ? one.name.Trim().Length > 0
-                : fields.Any(row => row.id == one.id && (row.name != one.name.Trim() || row.prompt != one.prompt.Trim())))
-            .Select((one, at) => one.name.Trim().Length == 0
-                ? new inspec { type = "drop", ref_id = one.id }
-                : new inspec
-                {
-                    type = "field",
-                    ref_id = one.id == 0 ? null : one.id,
-                    name = one.name.Trim(),
-                    prompt = one.prompt.Trim(),
-                    mode = one.mode,
-                    editable = one.editable,
-                    sort = one.id == 0 ? next + at : fields.Where(row => row.id == one.id).Select(row => row.sort).First(),
-                })
-            .ToList();
-        store.InsertInspecList([.. paths, .. edited]);
-
-        var flushed = Setup();
-        flushed.settings.Values.ToList().ForEach(one => one.saved = typed.settings.GetValueOrDefault(one.setting_key)?.saved == true || paths.Any(each => each.setting_key == one.setting_key));
-        flushed.field_shown = typed.field_shown || edited.Count > 0;
-        flushed.shown = typed.shown;
-        flushed.found = typed.found;
-
-        return flushed;
+        return new Answer { kind = "success", saved = [.. deeds.Select(row => $"{row.saved_key}")] };
     }
 
     #endregion
@@ -1335,7 +1172,105 @@ public class InspecLogic(InspecStore store, IArchiveReader archive)
         }
     }
 
-    /// <summary>寫入動作回的那一句</summary>
+    /// <summary>畫面上的值：查 vw_inspec 之前在同一個交易裡交給資料庫（set_config('inspec.ask', …, true)），每一個屬性是 vw_inspec 讀的一個鍵；沒給的是 null，不交（vw_inspec 用預設）</summary>
+    public class AskItem
+    {
+        /// <summary>照編號看的那一次執行或 InSpec 自己寫入（跑完的結果、問過的提示、自動歸檔、改存到備份的原因）；掃到的量測程式指向的那一次 scan</summary>
+        public int? id { get; set; }
+
+        /// <summary>歸檔視窗那一筆；0 是等著歸檔的第一筆</summary>
+        public int? item { get; set; }
+
+        /// <summary>左邊每一格（照順序）：編號、名稱、值</summary>
+        public List<FieldItem>? values { get; set; }
+
+        /// <summary>左邊每一格與條碼怎麼來：空字串照畫面；barcode 照條碼框的字填；fields 條碼跟著每一格；scan 剛掃完</summary>
+        public string? mode { get; set; }
+
+        /// <summary>條碼框的字</summary>
+        public string? barcode { get; set; }
+
+        /// <summary>畫面上現在擋著（條碼含 _）</summary>
+        public bool? blocked { get; set; }
+
+        /// <summary>清單上選中的那一支的編號</summary>
+        public int? selected { get; set; }
+
+        /// <summary>要最近執行</summary>
+        public bool? recent { get; set; }
+
+        /// <summary>最近執行的搜尋字</summary>
+        public string? keyword { get; set; }
+
+        /// <summary>最近執行從哪一天 YYYY-MM-DD；不限是 null</summary>
+        [StringLength(10)]
+        public string? from { get; set; }
+
+        /// <summary>最近執行到哪一天 YYYY-MM-DD；不限是 null</summary>
+        [StringLength(10)]
+        public string? to { get; set; }
+
+        /// <summary>InSpec 問的提示文字</summary>
+        [StringLength(255)]
+        public string? prompt { get; set; }
+
+        /// <summary>要執行的量測程式檔名</summary>
+        public string? program { get; set; }
+
+        /// <summary>那一支量測程式原檔的內容</summary>
+        public string? text { get; set; }
+
+        /// <summary>InSpec 寫入的檔現在的內容</summary>
+        public string? input { get; set; }
+
+        /// <summary>InSpec 的標題列</summary>
+        public string? window { get; set; }
+
+        /// <summary>這一次掃到的每一支量測程式</summary>
+        public List<ProgramFile>? files { get; set; }
+
+        /// <summary>歸檔視窗還沒按下歸檔的：part 改了料號、pick 選了檔</summary>
+        public string? draft { get; set; }
+
+        /// <summary>要 vw_inspec 列出要記的事（deed）：setting、row、flush、move、drop、export、scan、found</summary>
+        public string? save { get; set; }
+
+        /// <summary>改的那一項設定（畫面上的值）</summary>
+        public SettingItem? setting { get; set; }
+
+        /// <summary>設定頁上每一項現在的值，照設定代碼</summary>
+        public Dictionary<string, SettingItem>? settings { get; set; }
+
+        /// <summary>設定頁上欄位結構的每一列（畫面上的先後）</summary>
+        public List<RowItem>? rows { get; set; }
+
+        /// <summary>上移或下移的那一欄</summary>
+        public int? move { get; set; }
+
+        /// <summary>上移；false 是下移</summary>
+        public bool? up { get; set; }
+
+        /// <summary>移除的那一欄</summary>
+        public int? drop { get; set; }
+
+        /// <summary>平台設定的搜尋字</summary>
+        public string? query { get; set; }
+
+        /// <summary>設定頁上每一項、每一群寫死的字，照設定代碼或群組代碼</summary>
+        public IReadOnlyDictionary<string, string>? words { get; set; }
+
+        /// <summary>歸檔視窗的路徑怎麼來的：auto、typed、picked</summary>
+        public string? how { get; set; }
+
+        /// <summary>歸檔視窗的路徑框（選檔時是選的檔）</summary>
+        [StringLength(32767)]
+        public string? target { get; set; }
+
+        /// <summary>歸檔視窗的料號框</summary>
+        public string? part { get; set; }
+    }
+
+    /// <summary>寫的動作交回畫面的結果</summary>
     public class Answer
     {
         /// <summary>success／error／warning／info，XAML 照它決定字色</summary>
@@ -1343,6 +1278,12 @@ public class InspecLogic(InspecStore store, IArchiveReader archive)
 
         /// <summary>寫什麼</summary>
         public string message { get; set; } = string.Empty;
+
+        /// <summary>寫的是哪一筆：執行的那一次、歸檔的那一筆、掃的那一次、存好的欄位；開不了、沒有是 0</summary>
+        public int id { get; set; }
+
+        /// <summary>存了哪幾項（設定代碼，欄位結構是 fields），旁邊寫已儲存</summary>
+        public List<string> saved { get; set; } = [];
     }
 
     #endregion

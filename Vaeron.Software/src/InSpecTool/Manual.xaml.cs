@@ -101,11 +101,12 @@ public partial class Manual : Window
 
         try
         {
-            DataContext = service.LoadExported(Model);
+            var answer = service.LoadExport(Model);
+            DataContext = service.LoadExported(Model, answer);
 
-            // 照結果記做完：寫成了換下一筆或留著；寫不成記原因
-            new[] { Model }.Where(one => one.answer?.kind == "error").ToList().ForEach(one => act.Fail(one.answer!.message));
-            new[] { Model }.Where(one => one.answer?.kind != "error").ToList().ForEach(_ => act.Done());
+            // 照結果記做完：寫成了換下一筆或留著；寫不成記原因（vw_inspec 寫好的）
+            if (answer.kind == "error") act.Fail(answer.message);
+            if (answer.kind != "error") act.Done();
         }
         catch (Exception error)
         {
@@ -138,7 +139,8 @@ public partial class Manual : Window
 
         try
         {
-            DataContext = service.LoadSkipped(Model);
+            service.LoadSkip(Model);
+            DataContext = service.LoadPending(null);
             act.Done();
         }
         catch (Exception error)

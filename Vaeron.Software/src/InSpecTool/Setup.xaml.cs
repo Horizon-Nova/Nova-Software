@@ -40,7 +40,7 @@ public partial class Setup : UserControl, ITool, IData, IActions, IArchive, ISea
             service ??= new InspecService(Connection, Archive);
 
             // 只留搜到的那幾項，記下搜到幾項
-            DataContext = service.LoadFound(DataContext as InspecLogic.SetupModel ?? service.LoadSetup(), search, Words());
+            DataContext = service.LoadFound(DataContext as InspecLogic.SetupModel ?? service.LoadSetup(null, null, false), search, Words());
         }
     }
 
@@ -81,7 +81,7 @@ public partial class Setup : UserControl, ITool, IData, IActions, IArchive, ISea
         if (!IsVisible) return;
 
         service ??= new InspecService(Connection, Archive);
-        DataContext = service.LoadFound(service.LoadSetup(), search, Words());
+        DataContext = service.LoadFound(service.LoadSetup(null, null, false), search, Words());
     }
 
     /// <summary>鎖定了（時間到自動鎖定、按了鎖定）：還在打、還沒存的路徑與欄位照離開那一格時一樣存起來</summary>
@@ -96,7 +96,7 @@ public partial class Setup : UserControl, ITool, IData, IActions, IArchive, ISea
 
         try
         {
-            DataContext = service.LoadFlushed(Model);
+            DataContext = service.LoadSetup(Model, service.LoadFlush(Model), false);
             typed.Clear();
             act.Done();
         }
@@ -124,7 +124,7 @@ public partial class Setup : UserControl, ITool, IData, IActions, IArchive, ISea
 
         try
         {
-            DataContext = service!.LoadChanged(Model, key, picked);
+            DataContext = service!.LoadSetup(Model, service.LoadChange(Model, key, picked), true);
             act.Done();
         }
         catch (Exception error)
@@ -148,7 +148,7 @@ public partial class Setup : UserControl, ITool, IData, IActions, IArchive, ISea
 
         try
         {
-            DataContext = service!.LoadChanged(Model, key);
+            DataContext = service!.LoadSetup(Model, service.LoadChange(Model, key), true);
             act.Done();
         }
         catch (Exception error)
@@ -171,7 +171,7 @@ public partial class Setup : UserControl, ITool, IData, IActions, IArchive, ISea
 
         try
         {
-            DataContext = service.LoadChanged(Model, "interval");
+            DataContext = service.LoadSetup(Model, service.LoadChange(Model, "interval"), true);
             act.Done();
         }
         catch (Exception error)
@@ -193,7 +193,7 @@ public partial class Setup : UserControl, ITool, IData, IActions, IArchive, ISea
 
         try
         {
-            DataContext = service!.LoadChanged(Model, key);
+            DataContext = service!.LoadSetup(Model, service.LoadChange(Model, key), true);
             act.Done();
         }
         catch (Exception error)
@@ -239,7 +239,7 @@ public partial class Setup : UserControl, ITool, IData, IActions, IArchive, ISea
 
         try
         {
-            DataContext = service!.LoadMoved(Model, row.id, up);
+            DataContext = service!.LoadSetup(Model, service.LoadMove(row.id, up), false);
             act.Done();
         }
         catch (Exception error)
@@ -261,7 +261,7 @@ public partial class Setup : UserControl, ITool, IData, IActions, IArchive, ISea
 
         try
         {
-            DataContext = service!.LoadDropped(Model, row.id);
+            DataContext = service!.LoadSetup(Model, service.LoadDrop(row.id), false);
             act.Done();
         }
         catch (Exception error)
@@ -295,7 +295,7 @@ public partial class Setup : UserControl, ITool, IData, IActions, IArchive, ISea
 
         try
         {
-            DataContext = service!.LoadSaved(Model, row);
+            DataContext = service!.LoadSetup(Model, service.LoadSave(row), true);
             act.Done();
         }
         catch (Exception error)
